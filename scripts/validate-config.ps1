@@ -67,12 +67,14 @@ if (($build + $deploy) -match 'actions/setup-python@') { throw 'Automatic Python
 Assert-Workflow $build '(?m)^  push:\s*\n    branches: \[develop, main\]\s*$'
 Assert-Workflow $deploy '(?m)^on:\s*\n  workflow_dispatch:\s*\n(?:^ {4,}[^\r\n]*\r?\n)*^permissions:'
 Assert-Workflow $deploy '(?m)^      initialize_state:\s*\n        description: [^\r\n]+\r?\n        type: boolean\s*\n        default: false\s*$'
+Assert-Workflow $deploy '(?m)^      confirm_api_deployment_cleanup:\s*\n        description: [^\r\n]+\r?\n        type: boolean\s*\n        default: false\s*$'
 Assert-Workflow $deploy "(?m)^    if: github.repository == 'Neil-Wu-Dev/innovatech-cs2' && github.ref == 'refs/heads/main'\s*$"
 Assert-Workflow $deploy '(?m)^    runs-on: \[self-hosted, Windows, X64, cs2-lab\]\s*$'
 Assert-Workflow $deploy '(?m)^    environment: cs2-sandbox\s*$'
 Assert-Workflow $deploy '(?m)^      id-token: write\s*$'
 Assert-Workflow $deploy '(?m)^      CS2_AWS_ACCOUNT: \$\{\{ vars\.AWS_ACCOUNT_ID \}\}\s*$'
 Assert-Workflow $deploy '(?m)^      CS2_INIT_STATE: \$\{\{ inputs\.initialize_state \}\}\s*$'
+Assert-Workflow $deploy '(?m)^      CS2_CONFIRM_API_DEPLOYMENT_CLEANUP: \$\{\{ inputs\.confirm_api_deployment_cleanup \}\}\s*$'
 Assert-Workflow $deploy '(?m)^        run: \./scripts/deploy-infrastructure\.ps1 -Preflight\s*$'
 Assert-Workflow $deploy '(?m)^        run: \./scripts/deploy-infrastructure\.ps1\s*$'
 $oidc = [regex]::Matches($deploy, '(?m)^        uses: aws-actions/configure-aws-credentials@[^\r\n]+\r?\n        with:\r?\n(?:^ {10}[^\r\n]+\r?\n)+')

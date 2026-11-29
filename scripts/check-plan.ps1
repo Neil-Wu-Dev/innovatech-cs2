@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Account,
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Region,
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$PlanJson,
+    [Parameter(ParameterSetName = 'Plan')][switch]$ConfirmApiDeploymentCleanup,
     [Parameter(Mandatory, ParameterSetName = 'State')][string]$StatePath
 )
 
@@ -103,6 +104,7 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
     $safeSingle = $actual -is [array] -and $actual.Count -eq 1 -and $actual[0] -cin $actions
     $safeApiRedeploy = (
         $CheckBoundary -and
+        $ConfirmApiDeploymentCleanup -and
         $address -ceq 'module.a1.aws_api_gateway_deployment.mock' -and
         $actual -is [array] -and
         $actual.Count -eq 2 -and
@@ -116,6 +118,7 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
     )
     $safeOldApiCleanup = (
         $CheckBoundary -and
+        $ConfirmApiDeploymentCleanup -and
         $address -ceq 'module.a1.aws_api_gateway_deployment.mock' -and
         $Item.Contains('deposed') -and
         $actual -is [array] -and

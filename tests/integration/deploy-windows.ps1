@@ -21,6 +21,7 @@ $global:CS2Test = @{}
 $global:CS2Test.trace = [Collections.Generic.List[string]]::new()
 $global:CS2Test.reject = $false
 $global:CS2Test.wrongAccount = $false
+$global:CS2Test.denyDescribeTags = $false
 $global:CS2Test.applyFails = $false
 $global:CS2Test.plan = $null
 $global:CS2Test.hosts = @{ gateway = '10.72.0.10'; monitoring = '10.72.10.10'; soar = '10.72.20.10' }
@@ -47,6 +48,13 @@ function aws {
             $instance = @{InstanceId=$id; PrivateIpAddress=$global:CS2Test.hosts[$name]; Tags=@(@{Key='Project';Value='innovatech-cs2'})}
             if ($name -eq 'gateway') { $instance.PublicIpAddress = $global:CS2Test.public }
             $instance | ConvertTo-Json -Depth 4 -Compress
+        }
+        'describe-tags' {
+            $global:CS2Test.trace.Add('describe-tags')
+            if ($args[3] -cne $env:CS2_AWS_REGION -or $args -cnotcontains 'Name=value,Values=innovatech-cs2') {
+                throw 'DescribeTags must use the CS2 region and project filter.'
+            }
+            if ($global:CS2Test.denyDescribeTags) { $global:LASTEXITCODE = 254 }
         }
         'get-console-output' {
             @{Output="BEGIN SSH HOST KEY FINGERPRINTS`n256 SHA256:$('A' * 43) (ED25519)`nEND SSH HOST KEY FINGERPRINTS"} |
@@ -177,26 +185,30 @@ try {
     Test-Rejected '*Unexpected AWS account*' $entry
     Assert-Trace 'sts'
     $global:CS2Test.wrongAccount = $false
+    $global:CS2Test.denyDescribeTags = $true
+    Test-Rejected '*EC2 DescribeTags preflight failed*' $entry
+    Assert-Trace 'sts describe-tags'
+    $global:CS2Test.denyDescribeTags = $false
     $state = Get-Content -LiteralPath $statePath -Raw
     Set-Content -LiteralPath $statePath -Value '{"version":4,"lineage":"fixture","resources":[{"module":"module.cs1","mode":"managed","type":"aws_vpc","name":"this","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]","instances":[{"attributes":{}}]}]}'
     Test-Rejected '*Unexpected plan address*' $entry
-    Assert-Trace 'sts'
+    Assert-Trace 'sts describe-tags'
     Set-Content -LiteralPath $statePath -Value $state
     $lock = [IO.File]::Open((Join-Path $root 'deployment.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try {
         Test-Rejected '*holds the state lock*' $entry
-        Assert-Trace 'sts'
+        Assert-Trace 'sts describe-tags'
     } finally { $lock.Dispose() }
     $global:CS2Test.reject = $true
     Test-Rejected '*outside the CS2 allowlist*' $entry
-    Assert-Trace 'sts init validate plan show'
+    Assert-Trace 'sts describe-tags init validate plan show'
     $global:CS2Test.reject = $false
     $global:CS2Test.applyFails = $true
     Test-Rejected '*terraform failed*' $entry
-    Assert-Trace 'sts init validate plan show apply'
+    Assert-Trace 'sts describe-tags init validate plan show apply'
     $global:CS2Test.applyFails = $false
     & "$repo/scripts/$entry"
-    Assert-Trace 'sts init validate plan show apply output api-check'
+    Assert-Trace 'sts describe-tags init validate plan show apply output api-check'
     if (Get-ChildItem -LiteralPath $env:RUNNER_TEMP) { throw 'Run-local deployment files were not removed.' }
     Write-Host 'Windows deployment order, persistent state, and failure gates passed without AWS or SSH.'
 } finally {

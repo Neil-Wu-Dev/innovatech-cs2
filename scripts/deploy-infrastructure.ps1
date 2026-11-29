@@ -45,6 +45,11 @@ $expectedSha = Require-Env 'GITHUB_SHA' '^[0-9a-f]{40}$'
 if ((Invoke-Native 'git' @('-C',$repo,'rev-parse','HEAD')).Trim() -cne $expectedSha) {
     throw 'Checked-out commit does not match the GitHub deployment commit.'
 }
+& aws ec2 describe-tags --region $region --no-paginate --output json --filters `
+    'Name=resource-type,Values=instance' 'Name=key,Values=Project' 'Name=value,Values=innovatech-cs2' | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "EC2 DescribeTags preflight failed for $($identity.Arn). Terraform was not started."
+}
 $root = if ($env:CS2_DEPLOY_ROOT) { $env:CS2_DEPLOY_ROOT } else { 'D:\CS2Deployment' }
 if ($root -cnotmatch '^[A-Za-z]:[\\/][^"\r\n]+$') { throw 'Invalid persistent state directory.' }
 $root = [IO.Path]::GetFullPath($root)
@@ -136,7 +141,8 @@ try {
         "-var-file=$vars","-var=aws_account_id=$account","-var=aws_region=$region",
         "-var=ssh_public_key=$publicKey","-out=$plan")) | Out-Host
     $planJson = Invoke-Native 'terraform' ($tf + @('show','-json',$plan))
-    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n")
+    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n") `
+        -ConfirmApiDeploymentCleanup:($env:CS2_CONFIRM_API_DEPLOYMENT_CLEANUP -ceq 'true')
     if (!(Test-Path -LiteralPath $binding)) {
         @{ account=$account; region=$region } | ConvertTo-Json |
             Set-Content -LiteralPath $binding -Encoding ascii

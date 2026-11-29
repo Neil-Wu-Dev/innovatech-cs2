@@ -44,6 +44,22 @@ foreach ($actions in @(@('delete'), @('create', 'delete'), @('delete', 'create')
     $change.actions = $actions
     Assert-Rejected { Invoke-Guard } '*Unexpected change*'
 }
+$change.actions = @('delete', 'create')
+$item.address = 'module.a1.aws_lambda_function.a1["block-ip"]'
+$item.action_reason = 'replace_because_tainted'
+Assert-Rejected {
+    & $guard -Account $account -Region $region -PlanJson (ConvertTo-Json $plan -Depth 16) -ConfirmApiDeploymentCleanup
+} '*Unexpected change*'
+$item.Remove('action_reason')
+$item.address = 'module.a1.aws_api_gateway_deployment.mock'
+$change.actions = @('create', 'delete')
+$change.before = @{ rest_api_id = 'fixture-api' }
+$change.after = @{ rest_api_id = 'fixture-api' }
+Assert-Rejected { Invoke-Guard } '*Unexpected change*'
+& $guard -Account $account -Region $region -PlanJson (ConvertTo-Json $plan -Depth 16) -ConfirmApiDeploymentCleanup
+$item.address = $address
+$change.before = $null
+$change.after = $owned
 $change.actions = @('update')
 $change.importing = @{ id = 'foreign-id' }
 Assert-Rejected { Invoke-Guard } '*Unexpected change*'
@@ -110,6 +126,16 @@ try {
 
 $deployPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/github-deploy.json') | ConvertFrom-Json -AsHashtable
 $execPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/execution-boundary.json') | ConvertFrom-Json -AsHashtable
+$tagsGrants = @($deployPolicy.Statement | Where-Object { $_.Effect -ceq 'Allow' -and $_.Action -ccontains 'ec2:DescribeTags' })
+$ec2RegionFences = @($deployPolicy.Statement | Where-Object {
+    $_.Effect -ceq 'Deny' -and $_.Action -ccontains 'ec2:*' -and $_.Resource -ceq '*' -and
+    $_.Condition.Count -eq 1 -and $_.Condition.StringNotEquals.Count -eq 1 -and
+    $_.Condition.StringNotEquals['aws:RequestedRegion'] -ceq $region
+})
+if ($tagsGrants.Count -ne 1 -or $tagsGrants[0].Action -cnotcontains 'ec2:DescribeInstances' -or
+    $tagsGrants[0].Resource -cne '*' -or $ec2RegionFences.Count -ne 1) {
+    throw 'Expected the inline EC2 read permission and regional fence for DescribeTags.'
+}
 $roles = 'event-processor', 'block-ip', 'unblock-ip', 'scheduler' | ForEach-Object { "$prefix$_" }
 $denies = @($deployPolicy.Statement | Where-Object { $_.Action -ceq 'iam:*' })
 if ((ConvertTo-Json $deployPolicy -Compress -Depth 32).Length -gt 10240 -or
