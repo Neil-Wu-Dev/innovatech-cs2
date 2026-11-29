@@ -2,14 +2,10 @@ name: CS2 Sandbox Deployment
 on:
   workflow_dispatch:
     inputs:
-      operation:
-        description: Sandbox operation
-        type: choice
-        options: [plan, apply]
-        default: plan
-      confirm:
-        description: For apply, enter innovatech-cs2
-        type: string
+      initialize_state:
+        description: Authorize a new CS2 state on this runner for the first deployment
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -17,69 +13,74 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, Linux, cs2-lab]
+    if: github.repository == 'Neil-Wu-Dev/innovatech-cs2' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, cs2-lab]
     environment: cs2-sandbox
-    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 90
     defaults:
       run:
-        shell: bash
+        shell: pwsh
     env:
-      CS2_OPERATION: ${{ inputs.operation }}
-      CS2_CONFIRM: ${{ inputs.confirm }}
+      CS2_AWS_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      CS2_AWS_REGION: ${{ vars.AWS_REGION }}
+      CS2_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      CS2_DEPLOY_ROOT: ${{ vars.CS2_DEPLOY_ROOT }}
+      CS2_MANAGEMENT_HOST: ${{ vars.CS2_MANAGEMENT_HOST }}
+      CS2_MANAGEMENT_USER: ${{ vars.CS2_MANAGEMENT_USER }}
+      CS2_INIT_STATE: ${{ inputs.initialize_state }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
+      AWS_PAGER: ''
+      TF_IN_AUTOMATION: 'true'
     steps:
       - uses: actions/checkout@v4.3.0
         with:
           persist-credentials: false
-      - name: Verify local tooling and operator inputs
+      - name: Make PowerShell available to the Windows runner service
+        shell: powershell
         run: |
-          set -euo pipefail
-          if [[ "$CS2_OPERATION" == apply && "$CS2_CONFIRM" != innovatech-cs2 ]]; then
-            echo "Apply requires the exact CS2 confirmation value." >&2
-            exit 1
-          fi
-          terraform version
-          aws --version
-          test -r "$HOME/.config/innovatech-cs2/sandbox.tfvars"
-          test -d "$HOME/.local/state/innovatech-cs2"
-      - name: Create and inspect a CS2-only plan
-        env:
-          AWS_PROFILE: innovatech-cs2-sandbox
-          AWS_PAGER: ""
-        run: |
-          set -euo pipefail
-          test -r "$HOME/.config/innovatech-cs2/aws-credentials"
-          umask 077
-          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-          export AWS_SHARED_CREDENTIALS_FILE="$HOME/.config/innovatech-cs2/aws-credentials"
-          state="$HOME/.local/state/innovatech-cs2/innovatech-cs2.tfstate"
-          cfg="$HOME/.config/innovatech-cs2/sandbox.tfvars"
-          terraform -chdir=terraform/environments/sandbox init -input=false -reconfigure -lockfile=readonly "-backend-config=path=$state"
-          terraform -chdir=terraform/environments/sandbox validate
-          terraform -chdir=terraform/environments/sandbox plan -input=false -no-color "-var-file=$cfg" "-out=$RUNNER_TEMP/innovatech-cs2.tfplan"
-          terraform -chdir=terraform/environments/sandbox show -json "$RUNNER_TEMP/innovatech-cs2.tfplan" | python3 scripts/check-plan.py
-      - name: Apply approved Terraform plan and deploy Lambda code
-        if: inputs.operation == 'apply'
-        env:
-          AWS_PROFILE: innovatech-cs2-sandbox
-          AWS_PAGER: ""
-        run: |
-          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-          export AWS_SHARED_CREDENTIALS_FILE="$HOME/.config/innovatech-cs2/aws-credentials"
-          terraform -chdir=terraform/environments/sandbox apply -input=false -no-color "$RUNNER_TEMP/innovatech-cs2.tfplan"
-      - name: Roll out Monitoring and SOAR configuration
-        if: inputs.operation == 'apply'
-        working-directory: ansible
-        run: |
-          set -euo pipefail
-          cs2_cfg="$HOME/.config/innovatech-cs2"
-          "$HOME/.local/share/innovatech-cs2/venv/bin/ansible-playbook" -i "$cs2_cfg/hosts.yml" playbooks/stacks.yml
-      - name: Preserve deployment metadata and remove temporary plan
+          if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { exit 0 }
+          $tool = Join-Path $env:RUNNER_TEMP ('cs2-pwsh-' + $env:GITHUB_RUN_ATTEMPT)
+          $archive = "$tool.zip"
+          $env:PATH = "$env:SystemRoot\System32;$env:PATH"
+          & curl.exe --fail --silent --show-error --location --retry 3 --max-time 180 `
+            'https://github.com/PowerShell/PowerShell/releases/download/v7.5.4/PowerShell-7.5.4-win-x64.zip' --output $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the pinned PowerShell release.' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne 'B40D192AE95BA6CCC4CC362FF4E1B18CA6FB5055BEBBCD3920684E12701FA8F6') {
+            throw 'PowerShell release checksum did not match.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tool -Force
+          $tool | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@v3.1.2
+        with:
+          terraform_version: '1.14.3'
+          terraform_wrapper: false
+      - name: Check Windows tooling, deployment settings and Management SSH
+        run: ./scripts/deploy.ps1 -Preflight
+      - name: Obtain temporary Sandbox credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-session-name: cs2-${{ github.run_id }}-${{ github.run_attempt }}
+          unset-current-credentials: true
+      - name: Apply checked CS2 plan and deploy through Management VM
+        run: ./scripts/deploy.ps1
+      - name: Record deployment result
         if: always()
+        shell: powershell
         env:
           CS2_JOB_STATUS: ${{ job.status }}
         run: |
-          set -euo pipefail
-          rm -f -- "$RUNNER_TEMP/innovatech-cs2.tfplan"
-          printf 'Commit %s\nOperation %s\nResult %s\nRun %s\n' \
-            "$GITHUB_SHA" "$CS2_OPERATION" "$CS2_JOB_STATUS" "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+          @(
+            "Commit: $env:GITHUB_SHA"
+            "Run: $env:GITHUB_RUN_ID"
+            "Result: $env:CS2_JOB_STATUS"
+          ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

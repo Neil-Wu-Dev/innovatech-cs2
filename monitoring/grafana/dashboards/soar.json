@@ -1,6 +1,6 @@
 {
   "uid": "cs2-soar",
-  "title": "CS2 SOAR 状态",
+  "title": "CS2 SOAR Status",
   "schemaVersion": 41,
   "version": 1,
   "timezone": "browser",
@@ -15,7 +15,7 @@
   "panels": [
     {
       "id": 1,
-      "title": "Shuffle 健康检查（1 = up）",
+      "title": "Shuffle health check (1 = up)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -55,7 +55,7 @@
     },
     {
       "id": 2,
-      "title": "响应服务（1 = up）",
+      "title": "Responder service (1 = up)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -95,7 +95,7 @@
     },
     {
       "id": 3,
-      "title": "Shuffle 工作流执行状态（近 100 次）",
+      "title": "Shuffle workflow status (last 100 runs)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -135,7 +135,7 @@
     },
     {
       "id": 4,
-      "title": "持久化事件（按邮件状态）",
+      "title": "Persisted incidents by email status",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -175,7 +175,7 @@
     },
     {
       "id": 5,
-      "title": "响应尝试结果（累计）",
+      "title": "Response attempts by outcome (cumulative)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -214,7 +214,7 @@
     },
     {
       "id": 6,
-      "title": "Shuffle 执行统计 API（1 = up）",
+      "title": "Shuffle execution API (1 = up)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",

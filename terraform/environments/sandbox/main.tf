@@ -1,6 +1,7 @@
 terraform {
   required_version = ">= 1.10, < 2.0"
   backend "local" {
+    # Deployment must provide an absolute, persistent backend path.
     path = "innovatech-cs2.tfstate"
   }
   required_providers {
@@ -31,8 +32,9 @@ module "network" {
 }
 
 module "a1" {
-  source     = "../../modules/a1"
-  lambda_dir = abspath("${path.root}/../../../lambda")
+  source      = "../../modules/a1"
+  lambda_dir  = abspath("${path.root}/../../../lambda")
+  archive_dir = abspath("${path.root}/.terraform/cs2-lambda")
 }
 
 output "gateway_public_ip" {
@@ -40,6 +42,9 @@ output "gateway_public_ip" {
 }
 output "private_ipv4" {
   value = module.network.private_ipv4
+}
+output "instance_ids" {
+  value = module.network.instance_ids
 }
 output "test_api_url" {
   value = module.a1.api_url

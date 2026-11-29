@@ -177,3 +177,6 @@ output "gateway_public_ip" {
 output "private_ipv4" {
   value = { for name, host in aws_instance.host : name => host.private_ip }
 }
+output "instance_ids" {
+  value = { for name, host in aws_instance.host : name => host.id }
+}

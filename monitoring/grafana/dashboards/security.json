@@ -1,6 +1,6 @@
 {
   "uid": "cs2-security",
-  "title": "CS2 安全监控",
+  "title": "CS2 Security Monitoring",
   "schemaVersion": 41,
   "version": 1,
   "timezone": "browser",
@@ -15,7 +15,7 @@
   "panels": [
     {
       "id": 1,
-      "title": "Windows 登录失败（5 分钟）",
+      "title": "Windows login failures (5 minutes)",
       "type": "timeseries",
       "datasource": {
         "type": "loki",
@@ -54,7 +54,7 @@
     },
     {
       "id": 2,
-      "title": "SSH 登录失败（5 分钟）",
+      "title": "SSH login failures (5 minutes)",
       "type": "timeseries",
       "datasource": {
         "type": "loki",
@@ -93,7 +93,7 @@
     },
     {
       "id": 3,
-      "title": "主机采集状态（1 = up）",
+      "title": "Host collection status (1 = up)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -132,7 +132,7 @@
     },
     {
       "id": 4,
-      "title": "告警状态",
+      "title": "Alert state",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -171,7 +171,7 @@
     },
     {
       "id": 5,
-      "title": "Linux CPU 使用率 (%)",
+      "title": "Linux CPU utilization (%)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -210,7 +210,7 @@
     },
     {
       "id": 6,
-      "title": "Windows CPU 使用率 (%)",
+      "title": "Windows CPU utilization (%)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",

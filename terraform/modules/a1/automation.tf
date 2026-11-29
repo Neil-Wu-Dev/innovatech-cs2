@@ -1,9 +1,10 @@
 locals {
-  functions       = toset(["event-processor", "block-ip", "unblock-ip"])
-  account         = data.aws_caller_identity.current.account_id
-  partition       = data.aws_partition.current.partition
-  lambda_names    = { for fn in local.functions : fn => "${local.prefix}-${fn}" }
-  schedule_prefix = replace(aws_scheduler_schedule_group.a1.arn, ":schedule-group/", ":schedule/")
+  functions              = toset(["event-processor", "block-ip", "unblock-ip"])
+  account                = data.aws_caller_identity.current.account_id
+  partition              = data.aws_partition.current.partition
+  lambda_names           = { for fn in local.functions : fn => "${local.prefix}-${fn}" }
+  schedule_prefix        = replace(aws_scheduler_schedule_group.a1.arn, ":schedule-group/", ":schedule/")
+  execution_boundary_arn = "arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary"
 
   permissions = {
     event-processor = [
@@ -27,7 +28,8 @@ resource "aws_scheduler_schedule_group" "a1" {
   name = "${local.prefix}-a1"
 }
 resource "aws_iam_role" "scheduler" {
-  name = "${local.prefix}-scheduler"
+  name                 = "${local.prefix}-scheduler"
+  permissions_boundary = local.execution_boundary_arn
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -54,8 +56,9 @@ resource "aws_iam_role_policy" "scheduler" {
   })
 }
 resource "aws_iam_role" "lambda" {
-  for_each = local.functions
-  name     = local.lambda_names[each.key]
+  for_each             = local.functions
+  name                 = local.lambda_names[each.key]
+  permissions_boundary = local.execution_boundary_arn
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -87,7 +90,7 @@ data "archive_file" "a1" {
   for_each    = local.functions
   type        = "zip"
   source_file = "${var.lambda_dir}/${each.key}/handler.py"
-  output_path = "${path.root}/${local.prefix}-${each.key}.zip"
+  output_path = "${var.archive_dir}/${local.prefix}-${each.key}.zip"
 }
 locals {
   # The function ARN is formatted before creation to keep IAM and Lambda acyclic.

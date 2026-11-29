@@ -39,6 +39,15 @@
         use_ssh_args: true
         delete: true
       register: cs2_stack_sync
+    - name: Install protected settings from the Management VM
+      ansible.builtin.copy:
+        src: "{{ cs2_stack_env_dir }}/{{ cs2_stack }}.env"
+        dest: "{{ compose_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      when: cs2_stack_env_dir is defined
     - name: Check for protected host-local settings
       ansible.builtin.stat:
         path: "{{ compose_dir }}/.env"

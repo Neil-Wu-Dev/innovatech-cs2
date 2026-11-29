@@ -11,6 +11,10 @@ variable "lambda_dir" {
   type        = string
   description = "Absolute path to the CS2 Lambda sources."
 }
+variable "archive_dir" {
+  type        = string
+  description = "Absolute directory for generated CS2 Lambda ZIP files."
+}
 locals {
   prefix = "innovatech-cs2"
   sql_rules = [

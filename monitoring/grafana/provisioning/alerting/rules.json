@@ -60,7 +60,7 @@
             "event_type": "windows_failed_login"
           },
           "annotations": {
-            "summary": "至少五次 Windows 登录失败，主机 {{ $labels.host }}"
+            "summary": "At least five Windows login failures on {{ $labels.host }}"
           }
         },
         {
@@ -116,7 +116,7 @@
             "event_type": "ssh_failed_login"
           },
           "annotations": {
-            "summary": "至少五次 SSH 登录失败，主机 {{ $labels.host }}"
+            "summary": "At least five SSH login failures on {{ $labels.host }}"
           }
         }
       ]
@@ -179,7 +179,7 @@
             "event_type": "service_down"
           },
           "annotations": {
-            "summary": "Shuffle HTTP 健康检查失败"
+            "summary": "Shuffle HTTP health probe failed"
           }
         },
         {
@@ -234,7 +234,7 @@
             "event_type": "service_down"
           },
           "annotations": {
-            "summary": "响应服务 metrics 无法访问"
+            "summary": "Responder metrics are unreachable"
           }
         },
         {
@@ -289,7 +289,7 @@
             "event_type": "response_failed"
           },
           "annotations": {
-            "summary": "近十分钟有邮件投递失败"
+            "summary": "Email delivery failed in the last ten minutes"
           }
         }
       ]
