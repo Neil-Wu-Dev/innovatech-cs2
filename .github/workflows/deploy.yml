@@ -1,0 +1,85 @@
+name: CS2 Sandbox Deployment
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Sandbox operation
+        type: choice
+        options: [plan, apply]
+        default: plan
+      confirm:
+        description: For apply, enter innovatech-cs2
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: innovatech-cs2-sandbox
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, cs2-lab]
+    environment: cs2-sandbox
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CS2_OPERATION: ${{ inputs.operation }}
+      CS2_CONFIRM: ${{ inputs.confirm }}
+    steps:
+      - uses: actions/checkout@v4.3.0
+        with:
+          persist-credentials: false
+      - name: Verify local tooling and operator inputs
+        run: |
+          set -euo pipefail
+          if [[ "$CS2_OPERATION" == apply && "$CS2_CONFIRM" != innovatech-cs2 ]]; then
+            echo "Apply requires the exact CS2 confirmation value." >&2
+            exit 1
+          fi
+          terraform version
+          aws --version
+          test -r "$HOME/.config/innovatech-cs2/sandbox.tfvars"
+          test -d "$HOME/.local/state/innovatech-cs2"
+      - name: Create and inspect a CS2-only plan
+        env:
+          AWS_PROFILE: innovatech-cs2-sandbox
+          AWS_PAGER: ""
+        run: |
+          set -euo pipefail
+          test -r "$HOME/.config/innovatech-cs2/aws-credentials"
+          umask 077
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          export AWS_SHARED_CREDENTIALS_FILE="$HOME/.config/innovatech-cs2/aws-credentials"
+          state="$HOME/.local/state/innovatech-cs2/innovatech-cs2.tfstate"
+          cfg="$HOME/.config/innovatech-cs2/sandbox.tfvars"
+          terraform -chdir=terraform/environments/sandbox init -input=false -reconfigure -lockfile=readonly "-backend-config=path=$state"
+          terraform -chdir=terraform/environments/sandbox validate
+          terraform -chdir=terraform/environments/sandbox plan -input=false -no-color "-var-file=$cfg" "-out=$RUNNER_TEMP/innovatech-cs2.tfplan"
+          terraform -chdir=terraform/environments/sandbox show -json "$RUNNER_TEMP/innovatech-cs2.tfplan" | python3 scripts/check-plan.py
+      - name: Apply approved Terraform plan and deploy Lambda code
+        if: inputs.operation == 'apply'
+        env:
+          AWS_PROFILE: innovatech-cs2-sandbox
+          AWS_PAGER: ""
+        run: |
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          export AWS_SHARED_CREDENTIALS_FILE="$HOME/.config/innovatech-cs2/aws-credentials"
+          terraform -chdir=terraform/environments/sandbox apply -input=false -no-color "$RUNNER_TEMP/innovatech-cs2.tfplan"
+      - name: Roll out Monitoring and SOAR configuration
+        if: inputs.operation == 'apply'
+        working-directory: ansible
+        run: |
+          set -euo pipefail
+          cs2_cfg="$HOME/.config/innovatech-cs2"
+          "$HOME/.local/share/innovatech-cs2/venv/bin/ansible-playbook" -i "$cs2_cfg/hosts.yml" playbooks/stacks.yml
+      - name: Preserve deployment metadata and remove temporary plan
+        if: always()
+        env:
+          CS2_JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          rm -f -- "$RUNNER_TEMP/innovatech-cs2.tfplan"
+          printf 'Commit %s\nOperation %s\nResult %s\nRun %s\n' \
+            "$GITHUB_SHA" "$CS2_OPERATION" "$CS2_JOB_STATUS" "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"

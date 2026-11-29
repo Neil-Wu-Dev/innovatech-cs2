@@ -1,0 +1,70 @@
+---
+- name: Install private DNS on the CS2 gateway
+  hosts: gateway
+  become: true
+  vars:
+    coredns_version: "1.12.4"
+    core_package: "coredns_{{ coredns_version }}_linux_amd64.tgz"
+    core_release: "https://github.com/coredns/coredns/releases/download/v{{ coredns_version }}"
+  tasks:
+    - name: Install WireGuard and DNS diagnostic tools
+      ansible.builtin.apt:
+        name: [wireguard-tools, dnsutils]
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 180
+    - name: Require locally provisioned WireGuard keys and config
+      ansible.builtin.stat:
+        path: /etc/wireguard/wg0.conf
+      register: wg_config
+    - name: Confirm secure WireGuard configuration
+      ansible.builtin.assert:
+        that: wg_config.stat.exists and wg_config.stat.mode == '0600'
+        fail_msg: Install the gateway WireGuard config with mode 0600 before running this playbook.
+    - name: Start gateway WireGuard
+      ansible.builtin.systemd_service:
+        name: wg-quick@wg0
+        state: started
+        enabled: true
+    - name: Create CoreDNS configuration directory
+      ansible.builtin.file:
+        path: /etc/coredns
+        state: directory
+        mode: "0755"
+    - name: Download and verify CoreDNS release
+      ansible.builtin.get_url:
+        url: "{{ core_release }}/{{ core_package }}"
+        checksum: "sha256:{{ core_release }}/{{ core_package }}.sha256"
+        dest: "/var/tmp/{{ core_package }}"
+        mode: "0644"
+    - name: Install CoreDNS binary
+      ansible.builtin.unarchive:
+        src: "/var/tmp/{{ core_package }}"
+        dest: /usr/local/bin
+        remote_src: true
+      notify: Restart CoreDNS
+    - name: Install CoreDNS zone configuration
+      ansible.builtin.copy:
+        src: "../../dns/{{ item }}"
+        dest: "/etc/coredns/{{ item }}"
+        mode: "0644"
+      loop: [Corefile, db.cs2.internal]
+      notify: Restart CoreDNS
+    - name: Install CoreDNS systemd unit
+      ansible.builtin.copy:
+        src: ../../dns/coredns.service
+        dest: /etc/systemd/system/coredns.service
+        mode: "0644"
+      notify: Restart CoreDNS
+    - name: Enable CoreDNS
+      ansible.builtin.systemd_service:
+        name: coredns
+        state: started
+        enabled: true
+        daemon_reload: true
+  handlers:
+    - name: Restart CoreDNS
+      ansible.builtin.systemd_service:
+        name: coredns
+        state: restarted
+        daemon_reload: true

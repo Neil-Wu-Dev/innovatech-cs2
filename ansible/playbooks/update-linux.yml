@@ -1,0 +1,45 @@
+---
+- name: Update remote Linux and AWS nodes one at a time
+  hosts: linux_nodes
+  serial: 1
+  become: true
+  tasks:
+    - name: Apply updates and verify access
+      block:
+        - name: Upgrade installed Linux packages
+          ansible.builtin.apt:
+            update_cache: true
+            upgrade: safe
+            lock_timeout: 300
+        - name: Check pending reboot marker
+          ansible.builtin.stat:
+            path: /run/reboot-required
+          register: pending_reboot
+        - name: Reboot and wait for SSH when kernel or libc updates require it
+          ansible.builtin.reboot:
+            reboot_timeout: 900
+            post_reboot_delay: 20
+          when: pending_reboot.stat.exists and not ansible_check_mode
+        - name: Verify that the host recovered
+          ansible.builtin.ping:
+      rescue:
+        - name: Mark the host update as failed
+          ansible.builtin.fail:
+            msg: "Update or recovery failed on {{ inventory_hostname }}. Inspect apt and systemd journals."
+
+- name: Update the Management VM after its managed nodes
+  hosts: management_node
+  become: true
+  tasks:
+    - name: Upgrade Management VM packages
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: safe
+        lock_timeout: 300
+    - name: Check Management VM pending reboot marker
+      ansible.builtin.stat:
+        path: /run/reboot-required
+      register: management_reboot
+    - name: Schedule reboot after Ansible has logged its result
+      ansible.builtin.command: shutdown -r +5 "CS2 updates require a reboot"
+      when: management_reboot.stat.exists and not ansible_check_mode and (cs2_reboot_management | default(true) | bool)

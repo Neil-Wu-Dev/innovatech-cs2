@@ -1,0 +1,55 @@
+name: innovatech-cs2-monitoring
+services:
+  loki:
+    image: grafana/loki:3.5.8
+    command: [-config.file=/etc/loki/cs2.yml]
+    volumes:
+      - ../loki/loki.yml:/etc/loki/cs2.yml:ro
+      - loki:/loki
+    ports: ["${MONITORING_BIND_IP:-10.72.10.10}:3100:3100"]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    ports: ["${MONITORING_BIND_IP:-10.72.10.10}:9090:9090"]
+    restart: unless-stopped
+  blackbox:
+    image: prom/blackbox-exporter:v0.27.0
+    command: [--config.file=/config/blackbox.yml]
+    volumes:
+      - ../prometheus/blackbox.yml:/config/blackbox.yml:ro
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:12.1.4
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://monitoring.cs2.internal:3000}
+      GF_UNIFIED_ALERTING_STATE_HISTORY_ENABLED: "true"
+      GF_UNIFIED_ALERTING_STATE_HISTORY_BACKEND: prometheus
+      GF_UNIFIED_ALERTING_STATE_HISTORY_PROMETHEUS_TARGET_DATASOURCE_UID: cs2-prom
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST}
+      GF_SMTP_USER: ${SMTP_USER:?Set SMTP_USER}
+      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP_PASSWORD}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:?Set SMTP_FROM}
+      GF_SMTP_STARTTLS_POLICY: MandatoryStartTLS
+      CS2_OPS_EMAIL: ${OPS_EMAIL:?Set OPS_EMAIL}
+      CS2_SHUFFLE_WEBHOOK: ${SHUFFLE_WEBHOOK_URL:?Set SHUFFLE_WEBHOOK_URL}
+    volumes:
+      - grafana:/var/lib/grafana
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/opt/cs2/dashboards:ro
+    ports: ["${MONITORING_BIND_IP:-10.72.10.10}:3000:3000"]
+    restart: unless-stopped
+volumes:
+  loki:
+  prometheus:
+  grafana:

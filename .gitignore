@@ -1,0 +1,63 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+!*.tfvars.json.example
+.terraform.tfstate.lock.info
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+!*.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.privatekey
+*.secret
+*.secrets
+.aws/
+secrets/
+credentials
+credentials.*
+id_rsa
+id_ed25519
+wg0.conf
+wg*.conf
+!wg*.conf.example
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+# Node.js
+node_modules/
+dist/
+coverage/
+# Docker and runtime data
+**/opensearch-data/
+**/loki-data/
+**/prometheus-data/
+**/grafana-data/
+**/volumes/
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+crash.log
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Previously removed documentation
+/docs/
+/README.md
+/shuffle/workflows/README.md

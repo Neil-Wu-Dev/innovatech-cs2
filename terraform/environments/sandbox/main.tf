@@ -1,0 +1,49 @@
+terraform {
+  required_version = ">= 1.10, < 2.0"
+  backend "local" {
+    path = "innovatech-cs2.tfstate"
+  }
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "6.21.0"
+    }
+  }
+}
+
+provider "aws" {
+  region              = var.aws_region
+  allowed_account_ids = [var.aws_account_id]
+  default_tags {
+    tags = {
+      Project   = "innovatech-cs2"
+      ManagedBy = "Terraform"
+    }
+  }
+}
+
+module "network" {
+  source      = "../../modules/network"
+  admin_cidr  = var.admin_ipv4_cidr
+  vpn_sources = var.vpn_client_ipv4_cidrs
+  ssh_key     = var.ssh_public_key
+  az          = var.availability_zone
+}
+
+module "a1" {
+  source     = "../../modules/a1"
+  lambda_dir = abspath("${path.root}/../../../lambda")
+}
+
+output "gateway_public_ip" {
+  value = module.network.gateway_public_ip
+}
+output "private_ipv4" {
+  value = module.network.private_ipv4
+}
+output "test_api_url" {
+  value = module.a1.api_url
+}
+output "a1_identifiers" {
+  value = module.a1.identifiers
+}

@@ -1,0 +1,5 @@
+cs2.internal:53 {
+    bind 10.73.0.1 10.72.0.10
+    errors
+    file /etc/coredns/db.cs2.internal cs2.internal
+}

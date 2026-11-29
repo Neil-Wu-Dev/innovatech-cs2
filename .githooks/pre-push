@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+
+REMOTE_NAME="${1:-origin}"
+
+MAX_FILE=5000000
+MAX_TOTAL=10000000
+
+OBJECTS="$(mktemp)"
+trap 'rm -f "$OBJECTS"' EXIT
+
+while read -r local_ref local_oid remote_ref remote_oid
+do
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+
+    if git cat-file -e "${remote_oid}^{commit}" 2>/dev/null
+    then
+        git rev-list --objects "$local_oid" "^$remote_oid" >> "$OBJECTS"
+    else
+        git rev-list --objects "$local_oid" \
+            --not "--remotes=$REMOTE_NAME" >> "$OBJECTS"
+    fi
+done
+
+if [ ! -s "$OBJECTS" ]; then
+    exit 0
+fi
+
+awk '{print $1}' "$OBJECTS" |
+sort -u |
+git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' |
+awk -v maxFile="$MAX_FILE" -v maxTotal="$MAX_TOTAL" '
+$2 == "blob" {
+    total += $3
+
+    if ($3 > maxFile) {
+        printf "BLOCKED: File %s exceeds 5 MB (%.2f MB)\n", $1, $3 / 1000000
+        failed = 1
+    }
+}
+END {
+    printf "Push file data: %.2f MB / 10 MB\n", total / 1000000
+
+    if (total > maxTotal) {
+        print "BLOCKED: Total new file data exceeds 10 MB"
+        failed = 1
+    }
+
+    if (failed) {
+        exit 1
+    }
+
+    print "PASS: Push size limits satisfied"
+}'

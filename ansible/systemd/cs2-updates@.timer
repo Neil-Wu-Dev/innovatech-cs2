@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Innovatech CS2 updates
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00 Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target

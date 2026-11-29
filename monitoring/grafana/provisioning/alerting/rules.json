@@ -1,0 +1,298 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "cs2-security",
+      "folder": "CS2",
+      "interval": "30s",
+      "rules": [
+        {
+          "uid": "cs2-win-logon",
+          "title": "Windows failed login",
+          "condition": "B",
+          "for": "0s",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "cs2-loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "cs2-loki"
+                },
+                "expr": "sum by (host) (count_over_time({source=\"windows_security\"}[5m]))",
+                "refId": "A",
+                "queryType": "instant",
+                "instant": true,
+                "range": false
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "type": "math",
+                "expression": "$A >= 5",
+                "refId": "B"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "isPaused": false,
+          "labels": {
+            "route": "shuffle",
+            "severity": "high",
+            "source": "windows_security",
+            "event_type": "windows_failed_login"
+          },
+          "annotations": {
+            "summary": "至少五次 Windows 登录失败，主机 {{ $labels.host }}"
+          }
+        },
+        {
+          "uid": "cs2-ssh-logon",
+          "title": "Linux SSH failed login",
+          "condition": "B",
+          "for": "0s",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "cs2-loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "cs2-loki"
+                },
+                "expr": "sum by (host) (count_over_time({source=\"linux_ssh\"} |~ \"(?i)Failed (password|publickey|keyboard-interactive(/pam)?) for\" [5m]))",
+                "refId": "A",
+                "queryType": "instant",
+                "instant": true,
+                "range": false
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "type": "math",
+                "expression": "$A >= 5",
+                "refId": "B"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "isPaused": false,
+          "labels": {
+            "route": "shuffle",
+            "severity": "high",
+            "source": "linux_ssh",
+            "event_type": "ssh_failed_login"
+          },
+          "annotations": {
+            "summary": "至少五次 SSH 登录失败，主机 {{ $labels.host }}"
+          }
+        }
+      ]
+    },
+    {
+      "orgId": 1,
+      "name": "cs2-soar-health",
+      "folder": "CS2",
+      "interval": "30s",
+      "rules": [
+        {
+          "uid": "cs2-shuffle-down",
+          "title": "Shuffle unavailable",
+          "condition": "B",
+          "for": "1m",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "cs2-prom",
+              "model": {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "cs2-prom"
+                },
+                "expr": "min(probe_success{job=\"shuffle_health\"}) or vector(0)",
+                "refId": "A",
+                "queryType": "instant",
+                "instant": true,
+                "range": false
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "type": "math",
+                "expression": "$A < 1",
+                "refId": "B"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "isPaused": false,
+          "labels": {
+            "severity": "critical",
+            "source": "shuffle",
+            "event_type": "service_down"
+          },
+          "annotations": {
+            "summary": "Shuffle HTTP 健康检查失败"
+          }
+        },
+        {
+          "uid": "cs2-responder-down",
+          "title": "SOAR responder unavailable",
+          "condition": "B",
+          "for": "1m",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "cs2-prom",
+              "model": {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "cs2-prom"
+                },
+                "expr": "min(up{job=\"cs2_responder\"}) or vector(0)",
+                "refId": "A",
+                "queryType": "instant",
+                "instant": true,
+                "range": false
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "type": "math",
+                "expression": "$A < 1",
+                "refId": "B"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "isPaused": false,
+          "labels": {
+            "severity": "high",
+            "source": "soar_responder",
+            "event_type": "service_down"
+          },
+          "annotations": {
+            "summary": "响应服务 metrics 无法访问"
+          }
+        },
+        {
+          "uid": "cs2-soar-response-error",
+          "title": "SOAR response failed",
+          "condition": "B",
+          "for": "0s",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "cs2-prom",
+              "model": {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "cs2-prom"
+                },
+                "expr": "increase(cs2_soar_delivery_attempts_total{result=\"failed\"}[10m]) or vector(0)",
+                "refId": "A",
+                "queryType": "instant",
+                "instant": true,
+                "range": false
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "type": "math",
+                "expression": "$A > 0",
+                "refId": "B"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "isPaused": false,
+          "labels": {
+            "severity": "high",
+            "source": "soar_responder",
+            "event_type": "response_failed"
+          },
+          "annotations": {
+            "summary": "近十分钟有邮件投递失败"
+          }
+        }
+      ]
+    }
+  ]
+}

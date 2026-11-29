@@ -1,0 +1,60 @@
+---
+- name: Roll out CS2 Docker Compose stacks
+  hosts: monitoring:soar
+  serial: 1
+  become: true
+  vars:
+    release_root: /opt/innovatech-cs2
+    compose_dir: "{{ release_root }}/{{ cs2_stack }}/{{ 'docker' if cs2_stack == 'monitoring' else 'deployment' }}"
+  tasks:
+    - name: Install Docker, Compose and rsync on Ubuntu
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2, rsync]
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 180
+    - name: Enable container recovery after host restart
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+    - name: Set OpenSearch mmap requirement on SOAR
+      ansible.posix.sysctl:
+        name: vm.max_map_count
+        value: "262144"
+        sysctl_file: /etc/sysctl.d/90-cs2-opensearch.conf
+        sysctl_set: true
+        reload: true
+      when: cs2_stack == 'shuffle'
+    - name: Create deployment directory
+      ansible.builtin.file:
+        path: "{{ release_root }}/{{ cs2_stack }}"
+        state: directory
+        mode: "0755"
+    - name: Sync stack files while retaining instance-local secrets
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../{{ cs2_stack }}/"
+        dest: "{{ release_root }}/{{ cs2_stack }}/"
+        rsync_opts: [--exclude=.env, --exclude=generated/, --exclude=__pycache__/]
+        use_ssh_args: true
+        delete: true
+      register: cs2_stack_sync
+    - name: Check for protected host-local settings
+      ansible.builtin.stat:
+        path: "{{ compose_dir }}/.env"
+      register: compose_env
+    - name: Require host-local settings before starting
+      ansible.builtin.assert:
+        that: compose_env.stat.exists and compose_env.stat.mode == '0600'
+        fail_msg: "Create {{ compose_dir }}/.env with mode 0600 using the corresponding example."
+      when: not (cs2_stage_only | default(false) | bool)
+    - name: Apply and build the stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ compose_dir }}"
+        files: [compose.yml]
+        pull: missing
+        build: always
+        recreate: "{{ 'always' if cs2_stack_sync.changed else 'auto' }}"
+        wait: true
+        wait_timeout: 240
+      when: not (cs2_stage_only | default(false) | bool)

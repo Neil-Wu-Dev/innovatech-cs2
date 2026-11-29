@@ -1,0 +1,18 @@
+[Interface]
+Address = 10.73.0.1/24
+ListenPort = 51820
+PrivateKey = REPLACE_SERVER_PRIVATE_KEY
+PostUp = iptables -I FORWARD 1 -i %i -o %i -j DROP; iptables -I FORWARD 1 -i %i -o %i -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; iptables -I FORWARD 1 -i %i -o %i -s 10.73.0.4/32 -d 10.73.0.2/32 -p tcp --dport 5986 -j ACCEPT; iptables -I FORWARD 1 -i %i -o %i -s 10.73.0.4/32 -d 10.73.0.3/32 -p tcp --dport 22 -j ACCEPT
+PostDown = iptables -D FORWARD -i %i -o %i -s 10.73.0.4/32 -d 10.73.0.3/32 -p tcp --dport 22 -j ACCEPT; iptables -D FORWARD -i %i -o %i -s 10.73.0.4/32 -d 10.73.0.2/32 -p tcp --dport 5986 -j ACCEPT; iptables -D FORWARD -i %i -o %i -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; iptables -D FORWARD -i %i -o %i -j DROP
+
+[Peer]
+PublicKey = REPLACE_WINDOWS_PUBLIC_KEY
+AllowedIPs = 10.73.0.2/32
+
+[Peer]
+PublicKey = REPLACE_LINUX_PUBLIC_KEY
+AllowedIPs = 10.73.0.3/32
+
+[Peer]
+PublicKey = REPLACE_MANAGEMENT_PUBLIC_KEY
+AllowedIPs = 10.73.0.4/32

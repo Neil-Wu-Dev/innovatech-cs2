@@ -1,0 +1,25 @@
+---
+- name: Install Windows security and critical updates
+  hosts: windows_nodes
+  serial: 1
+  gather_facts: false
+  tasks:
+    - name: Update Windows and handle required restarts
+      block:
+        - name: Install approved update categories and wait for restarts
+          ansible.windows.win_updates:
+            category_names: [SecurityUpdates, CriticalUpdates, UpdateRollups]
+            state: "{{ 'searched' if ansible_check_mode else 'installed' }}"
+            reboot: "{{ not ansible_check_mode }}"
+            reboot_timeout: 1800
+            log_path: C:\Windows\Temp\innovatech-cs2-updates.log
+          register: update_result
+        - name: Capture Windows update counts
+          ansible.builtin.debug:
+            msg: "found={{ update_result.found_update_count }} installed={{ update_result.installed_update_count }} failed={{ update_result.failed_update_count }} reboot={{ update_result.reboot_required }}"
+        - name: Verify Windows connection after updates
+          ansible.windows.win_ping:
+      rescue:
+        - name: Mark Windows update as failed
+          ansible.builtin.fail:
+            msg: Windows update or restart failed. Inspect C:\Windows\Temp\innovatech-cs2-updates.log and the Windows Update event channel.

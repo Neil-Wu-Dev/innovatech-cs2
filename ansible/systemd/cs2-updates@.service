@@ -1,0 +1,13 @@
+[Unit]
+Description=Innovatech CS2 node updates
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=%i
+WorkingDirectory=/home/%i/innovatech-cs2/ansible
+Environment=ANSIBLE_LOG_PATH=/home/%i/.local/state/innovatech-cs2/updates.log
+ExecStart=/home/%i/.local/share/innovatech-cs2/venv/bin/ansible-playbook -i /home/%i/.config/innovatech-cs2/hosts.yml --vault-password-file /home/%i/.config/innovatech-cs2/vault-password playbooks/updates.yml
+TimeoutStartSec=3h
+UMask=0077

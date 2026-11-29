@@ -1,0 +1,105 @@
+name: innovatech-cs2-soar
+x-shuffle-env: &shuffle-env
+  BASE_URL: http://shuffle-backend:5001
+  SHUFFLE_STATS_DISABLED: "true"
+  SHUFFLE_ELASTIC: "true"
+  ENVIRONMENT_NAME: Shuffle
+services:
+  frontend:
+    image: ghcr.io/shuffle/shuffle-frontend:2.3.0
+    container_name: shuffle-frontend
+    ports: ["${SOAR_BIND_IP:-10.72.20.10}:3001:80"]
+    environment:
+      BACKEND_HOSTNAME: shuffle-backend
+    depends_on: [backend]
+    restart: unless-stopped
+  backend:
+    image: ghcr.io/shuffle/shuffle-backend:2.3.0
+    container_name: shuffle-backend
+    environment:
+      <<: *shuffle-env
+      DOCKER_API_VERSION: "1.44"
+      SHUFFLE_APP_DOWNLOAD_LOCATION: https://github.com/shuffle/python-apps
+      SHUFFLE_APP_HOTLOAD_FOLDER: /shuffle-apps
+      SHUFFLE_FILE_LOCATION: /shuffle-files
+      SHUFFLE_ENCRYPTION_MODIFIER: ${SHUFFLE_ENCRYPTION_MODIFIER:?Set encryption modifier}
+      SHUFFLE_OPENSEARCH_URL: https://shuffle-opensearch:9200
+      SHUFFLE_OPENSEARCH_USERNAME: admin
+      SHUFFLE_OPENSEARCH_PASSWORD: ${SHUFFLE_OPENSEARCH_PASSWORD:?Set OpenSearch password}
+      SHUFFLE_OPENSEARCH_SKIPSSL_VERIFY: "true"
+      TZ: UTC
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - apps:/shuffle-apps
+      - files:/shuffle-files
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+  orborus:
+    image: ghcr.io/shuffle/shuffle-orborus:2.3.0
+    container_name: shuffle-orborus
+    environment:
+      <<: *shuffle-env
+      ORG_ID: Shuffle
+      DOCKER_API_VERSION: "1.44"
+      SHUFFLE_SWARM_CONFIG: run
+      SHUFFLE_WORKER_IMAGE: ghcr.io/shuffle/shuffle-worker:2.3.0
+      SHUFFLE_CONTAINER_AUTO_CLEANUP: "true"
+      SHUFFLE_LOGS_DISABLED: "true"
+      CLEANUP: "false"
+      TZ: UTC
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    security_opt: [seccomp:unconfined]
+    depends_on: [backend]
+    restart: unless-stopped
+  opensearch:
+    image: opensearchproject/opensearch:3.2.0
+    container_name: shuffle-opensearch
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${SHUFFLE_OPENSEARCH_PASSWORD:?Set OpenSearch password}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsSk -u "admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD" "https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=4s" > /dev/null']
+      interval: 15s
+      timeout: 8s
+      retries: 12
+      start_period: 45s
+    volumes:
+      - opensearch:/usr/share/opensearch/data
+    restart: unless-stopped
+  responder:
+    build: ../storage
+    environment:
+      RESPONDER_TOKEN: ${RESPONDER_TOKEN:?Set responder token}
+      SMTP_HOST: ${SMTP_HOST:?Set SMTP host}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:?Set SMTP user}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP password}
+      SMTP_FROM: ${SMTP_FROM:?Set SMTP sender}
+      OPS_EMAIL: ${OPS_EMAIL:?Set administrator email}
+      SHUFFLE_WORKFLOW_ID: ${SHUFFLE_WORKFLOW_ID:-}
+      SHUFFLE_API_KEY: ${SHUFFLE_API_KEY:-}
+      SHUFFLE_API_BASE: http://shuffle-backend:5001
+    ports: ["${SOAR_BIND_IP:-10.72.20.10}:9080:9080"]
+    volumes:
+      - incidents:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+volumes:
+  opensearch:
+  apps:
+  files:
+  incidents:

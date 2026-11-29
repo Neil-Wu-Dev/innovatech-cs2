@@ -1,0 +1,46 @@
+loki.relabel "journal" {
+  forward_to = [loki.write.cs2.receiver]
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    regex         = "sshd(-session)?"
+    action        = "keep"
+  }
+}
+
+loki.source.journal "ssh" {
+  max_age       = "30m"
+  labels        = {"source" = "linux_ssh", "host" = "{{ inventory_hostname }}"}
+  relabel_rules = loki.relabel.journal.rules
+  forward_to    = [loki.write.cs2.receiver]
+}
+
+loki.write "cs2" {
+  endpoint {
+    url = "http://{{ cs2_monitoring_target }}:3100/loki/api/v1/push"
+  }
+}
+
+prometheus.exporter.unix "host" {}
+
+prometheus.scrape "host" {
+  targets    = prometheus.exporter.unix.host.targets
+  forward_to = [prometheus.relabel.host.receiver]
+}
+
+prometheus.relabel "host" {
+  forward_to = [prometheus.remote_write.cs2.receiver]
+  rule {
+    target_label = "instance"
+    replacement  = "{{ inventory_hostname }}"
+  }
+  rule {
+    target_label = "job"
+    replacement  = "cs2_alloy"
+  }
+}
+
+prometheus.remote_write "cs2" {
+  endpoint {
+    url = "http://{{ cs2_monitoring_target }}:9090/api/v1/write"
+  }
+}

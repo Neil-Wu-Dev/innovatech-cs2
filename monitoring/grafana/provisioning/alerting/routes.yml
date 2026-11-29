@@ -1,0 +1,29 @@
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: cs2-shuffle
+    receivers:
+      - uid: cs2-shuffle-webhook
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: $CS2_SHUFFLE_WEBHOOK
+          httpMethod: POST
+  - orgId: 1
+    name: cs2-operations
+    receivers:
+      - uid: cs2-operations-email
+        type: email
+        settings:
+          addresses: $CS2_OPS_EMAIL
+policies:
+  - orgId: 1
+    receiver: cs2-operations
+    group_by: [alertname, host]
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 4h
+    routes:
+      - receiver: cs2-shuffle
+        object_matchers:
+          - [route, '=', shuffle]

@@ -1,0 +1,6 @@
+aws_region            = "REPLACE_WITH_SANDBOX_REGION"
+aws_account_id        = "REPLACE_WITH_12_DIGIT_ACCOUNT"
+availability_zone     = "REPLACE_WITH_REGION_AZ"
+admin_ipv4_cidr        = "REPLACE_WITH_ADMIN_PUBLIC_IP/32"
+vpn_client_ipv4_cidrs = ["REPLACE_WITH_VM_EGRESS_PUBLIC_IP/32"]
+ssh_public_key        = "REPLACE_WITH_CS2_OPENSSH_PUBLIC_KEY"

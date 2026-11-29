@@ -1,0 +1,39 @@
+---
+- name: Install common Linux prerequisites
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, rsync, wireguard-tools, xz-utils]
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 180
+- name: Download and verify the pinned Alloy package
+  ansible.builtin.get_url:
+    url: "https://github.com/grafana/alloy/releases/download/v{{ alloy_version }}/alloy-{{ alloy_version }}-1.amd64.deb"
+    checksum: "sha256:377305c1a6528b8312c3ca60dcc98dacc066244c7d126f9b947069db47501efc"
+    dest: "/var/tmp/alloy-{{ alloy_version }}-1.amd64.deb"
+    mode: "0644"
+  when: not ansible_check_mode
+- name: Install the verified Alloy package
+  ansible.builtin.apt:
+    deb: "/var/tmp/alloy-{{ alloy_version }}-1.amd64.deb"
+    lock_timeout: 180
+  when: not ansible_check_mode
+- name: Grant Alloy journal access
+  ansible.builtin.user:
+    name: alloy
+    groups: systemd-journal
+    append: true
+  notify: Restart Alloy
+- name: Install the validated Alloy configuration
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../../monitoring/alloy/linux/config.alloy.j2"
+    dest: /etc/alloy/config.alloy
+    owner: root
+    group: alloy
+    mode: "0640"
+    validate: /usr/bin/alloy validate %s
+  notify: Restart Alloy
+- name: Enable Alloy on boot
+  ansible.builtin.systemd_service:
+    name: alloy
+    enabled: true
+    state: started

@@ -1,0 +1,38 @@
+loki.source.windowsevent "security" {
+  eventlog_name          = "Security"
+  xpath_query            = "*[System[(EventID=4625)]]"
+  use_incoming_timestamp = true
+  labels                 = {"source" = "windows_security", "host" = constants.hostname}
+  forward_to             = [loki.write.cs2.receiver]
+}
+
+loki.write "cs2" {
+  endpoint {
+    url = "http://monitoring.cs2.internal:3100/loki/api/v1/push"
+  }
+}
+
+prometheus.exporter.windows "host" {}
+
+prometheus.scrape "host" {
+  targets = prometheus.exporter.windows.host.targets
+  forward_to = [prometheus.relabel.host.receiver]
+}
+
+prometheus.relabel "host" {
+  forward_to = [prometheus.remote_write.cs2.receiver]
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+  rule {
+    target_label = "job"
+    replacement  = "cs2_alloy"
+  }
+}
+
+prometheus.remote_write "cs2" {
+  endpoint {
+    url = "http://monitoring.cs2.internal:9090/api/v1/write"
+  }
+}

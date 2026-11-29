@@ -1,0 +1,17 @@
+{
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "Linux SSH failed login",
+        "host": "cs2-soar-fixture",
+        "event_type": "ssh_failed_login",
+        "source": "linux_ssh",
+        "severity": "high"
+      },
+      "startsAt": "2026-01-01T00:00:00Z",
+      "fingerprint": "cs2-fixture"
+    }
+  ]
+}

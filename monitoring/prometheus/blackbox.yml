@@ -1,0 +1,7 @@
+modules:
+  shuffle:
+    prober: http
+    timeout: 8s
+    http:
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp: ['"success"\s*:\s*true']

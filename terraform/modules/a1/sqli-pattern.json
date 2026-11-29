@@ -1,0 +1,5 @@
+{
+  "source": ["innovatech.cs2.waf"],
+  "detail-type": ["SQLInjectionDetected"],
+  "detail": { "ip_version": [4] }
+}

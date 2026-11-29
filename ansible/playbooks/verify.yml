@@ -1,0 +1,22 @@
+---
+- name: Verify Linux access and telemetry
+  hosts: linux_nodes:management_node
+  tasks:
+    - name: Verify Ansible connection
+      ansible.builtin.ping:
+    - name: Verify Alloy service state
+      ansible.builtin.command: systemctl is-active alloy
+      changed_when: false
+- name: Verify Windows access and telemetry
+  hosts: windows_nodes
+  gather_facts: false
+  tasks:
+    - name: Verify WinRM connectivity
+      ansible.windows.win_ping:
+    - name: Inspect Alloy service
+      ansible.windows.win_service_info:
+        name: Alloy
+      register: alloy
+    - name: Assert Alloy is running on Windows
+      ansible.builtin.assert:
+        that: alloy.exists and alloy.services[0].state == 'started'

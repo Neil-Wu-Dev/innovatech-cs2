@@ -1,0 +1,16 @@
+[Unit]
+Description=CS2 private DNS
+Requires=wg-quick@wg0.service
+After=network-online.target wg-quick@wg0.service
+PartOf=wg-quick@wg0.service
+
+[Service]
+ExecStart=/usr/local/bin/coredns -conf /etc/coredns/Corefile
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=wg-quick@wg0.service

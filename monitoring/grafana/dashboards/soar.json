@@ -1,0 +1,256 @@
+{
+  "uid": "cs2-soar",
+  "title": "CS2 SOAR 状态",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "cs2"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Shuffle 健康检查（1 = up）",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cs2-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(probe_success{job=\"shuffle_health\"}) or vector(0)",
+          "legendFormat": "Shuffle",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cs2-prom"
+          },
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "响应服务（1 = up）",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cs2-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(up{job=\"cs2_responder\"}) or vector(0)",
+          "legendFormat": "Responder",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cs2-prom"
+          },
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Shuffle 工作流执行状态（近 100 次）",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cs2-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cs2_shuffle_recent_executions",
+          "legendFormat": "{{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cs2-prom"
+          },
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "持久化事件（按邮件状态）",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cs2-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cs2_soar_incidents",
+          "legendFormat": "{{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cs2-prom"
+          },
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "响应尝试结果（累计）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cs2-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cs2_soar_delivery_attempts_total",
+          "legendFormat": "{{result}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cs2-prom"
+          },
+          "queryType": "range",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "Shuffle 执行统计 API（1 = up）",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cs2-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cs2_shuffle_execution_api_up",
+          "legendFormat": "Shuffle API",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cs2-prom"
+          },
+          "queryType": "instant",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

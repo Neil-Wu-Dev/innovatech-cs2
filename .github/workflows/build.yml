@@ -1,0 +1,48 @@
+name: CS2 Build and Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.3.0
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@v3.1.2
+        with:
+          terraform_version: '1.14.3'
+          terraform_wrapper: false
+      - name: Unit tests and portable configuration validation
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s tests -v
+          python scripts/validate-config.py
+      - name: Terraform formatting, schema validation and mocked plan
+        run: |
+          terraform fmt -check -recursive terraform
+          terraform -chdir=terraform/environments/sandbox init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=terraform/environments/sandbox validate
+          terraform -chdir=terraform/environments/sandbox test
+      - name: Ansible syntax and inventory checks
+        run: |
+          python -m pip install -r ansible/requirements.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+          cd ansible
+          cp inventory/hosts.yml.example inventory/hosts.yml
+          ansible-inventory --graph
+          for play in playbooks/*.yml; do ansible-playbook --syntax-check "$play"; done
+      - name: Monitoring and SOAR configuration validation
+        run: bash scripts/validate-runtime.sh
+      - name: Check workflow syntax
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.9
+  windows-alloy:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4.3.0
+      - name: Validate native Windows Alloy configuration
+        shell: pwsh
+        run: ./scripts/validate-windows-alloy.ps1

@@ -1,0 +1,20 @@
+{
+  "timestamp": 1800000000000,
+  "formatVersion": 1,
+  "webaclId": "arn:aws:wafv2:eu-central-1:123456789012:regional/webacl/innovatech-cs2-mock/sample",
+  "terminatingRuleId": "Default_Action",
+  "action": "ALLOW",
+  "httpSourceName": "APIGW",
+  "ruleGroupList": [
+    {
+      "ruleGroupId": "AWS#AWSManagedRulesSQLiRuleSet",
+      "terminatingRule": null,
+      "nonTerminatingMatchingRules": [
+        {"ruleId": "SQLi_QUERYARGUMENTS", "action": "COUNT", "overriddenAction": "BLOCK"}
+      ],
+      "excludedRules": null
+    }
+  ],
+  "labels": [{"name": "awswaf:managed:aws:sql-database:SQLi_QueryArguments"}],
+  "httpRequest": {"clientIp": "192.0.2.44", "httpMethod": "GET", "uri": "/", "requestId": "cs2-fixture"}
+}
