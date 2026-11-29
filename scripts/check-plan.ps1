@@ -100,7 +100,21 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
     }
     $actions = if ($isData) { 'read', 'no-op' } else { 'create', 'update', 'no-op' }
     $actual = $change['actions']
-    if ($actual -isnot [array] -or $actual.Count -ne 1 -or $actual[0] -cnotin $actions -or
+    $safeSingle = $actual -is [array] -and $actual.Count -eq 1 -and $actual[0] -cin $actions
+    $safeApiRedeploy = (
+        $CheckBoundary -and
+        $address -ceq 'module.a1.aws_api_gateway_deployment.mock' -and
+        $actual -is [array] -and
+        $actual.Count -eq 2 -and
+        $actual[0] -ceq 'create' -and
+        $actual[1] -ceq 'delete' -and
+        $change['before'] -is [System.Collections.IDictionary] -and
+        $change['after'] -is [System.Collections.IDictionary] -and
+        $change['before']['rest_api_id'] -is [string] -and
+        $change['before']['rest_api_id'].Length -gt 0 -and
+        $change['before']['rest_api_id'] -ceq $change['after']['rest_api_id']
+    )
+    if ((!$safeSingle -and !$safeApiRedeploy) -or
         $change.Contains('importing') -or $Item.Contains('previous_address')) {
         throw "Unexpected change for ${address}: $($actual -join ', ')"
     }
