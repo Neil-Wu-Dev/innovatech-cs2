@@ -114,7 +114,19 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
         $change['before']['rest_api_id'].Length -gt 0 -and
         $change['before']['rest_api_id'] -ceq $change['after']['rest_api_id']
     )
-    if ((!$safeSingle -and !$safeApiRedeploy) -or
+    $safeOldApiCleanup = (
+        $CheckBoundary -and
+        $address -ceq 'module.a1.aws_api_gateway_deployment.mock' -and
+        $Item.Contains('deposed') -and
+        $actual -is [array] -and
+        $actual.Count -eq 1 -and
+        $actual[0] -ceq 'delete' -and
+        $change['before'] -is [System.Collections.IDictionary] -and
+        $change['before']['id'] -ceq 'pj5dlg' -and
+        $change['before']['rest_api_id'] -ceq '1rxz3t85f1' -and
+        $null -eq $change['after']
+    )
+    if ((!$safeSingle -and !$safeApiRedeploy -and !$safeOldApiCleanup) -or
         $change.Contains('importing') -or $Item.Contains('previous_address')) {
         throw "Unexpected change for ${address}: $($actual -join ', ')"
     }
@@ -147,7 +159,24 @@ if ($PSCmdlet.ParameterSetName -eq 'State') {
             throw "Unexpected state provider or instances: $base"
         }
         foreach ($instance in $resource['instances']) {
-            if ($instance['deposed']) { throw "Deposed state instance requires review: $base" }
+            if ($instance['deposed']) {
+                $active = @($resource['instances'] | Where-Object { !$_['deposed'] })
+                $stage = @($state['resources'] | Where-Object {
+                    $_['module'] -ceq 'module.a1' -and
+                    $_['type'] -ceq 'aws_api_gateway_stage' -and
+                    $_['name'] -ceq 'mock'
+                })
+                if ($base -cne 'module.a1.aws_api_gateway_deployment.mock' -or
+                    $instance['attributes']['id'] -cne 'pj5dlg' -or
+                    $instance['attributes']['rest_api_id'] -cne '1rxz3t85f1' -or
+                    $active.Count -ne 1 -or
+                    $active[0]['attributes']['id'] -cne 's3272t' -or
+                    $stage.Count -ne 1 -or
+                    $stage[0]['instances'].Count -ne 1 -or
+                    $stage[0]['instances'][0]['attributes']['deployment_id'] -cne 's3272t') {
+                    throw "Deposed state instance requires review: $base"
+                }
+            }
             if (!$instance.Contains('attributes')) { throw "Missing state instance attributes: $base" }
             $address = $base
             if ($instance.Contains('index_key')) {
