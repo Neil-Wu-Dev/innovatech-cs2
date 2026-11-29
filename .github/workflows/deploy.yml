@@ -28,8 +28,6 @@ jobs:
       CS2_AWS_REGION: ${{ vars.AWS_REGION }}
       CS2_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       CS2_DEPLOY_ROOT: ${{ vars.CS2_DEPLOY_ROOT }}
-      CS2_MANAGEMENT_HOST: ${{ vars.CS2_MANAGEMENT_HOST }}
-      CS2_MANAGEMENT_USER: ${{ vars.CS2_MANAGEMENT_USER }}
       CS2_INIT_STATE: ${{ inputs.initialize_state }}
       AWS_EC2_METADATA_DISABLED: 'true'
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
@@ -61,8 +59,8 @@ jobs:
         with:
           terraform_version: '1.14.3'
           terraform_wrapper: false
-      - name: Check Windows tooling, deployment settings and Management SSH
-        run: ./scripts/deploy.ps1 -Preflight
+      - name: Check Windows Terraform deployment tooling
+        run: ./scripts/deploy-infrastructure.ps1 -Preflight
       - name: Obtain temporary Sandbox credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v6.3.1
         with:
@@ -71,8 +69,8 @@ jobs:
           allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
           role-session-name: cs2-${{ github.run_id }}-${{ github.run_attempt }}
           unset-current-credentials: true
-      - name: Apply checked CS2 plan and deploy through Management VM
-        run: ./scripts/deploy.ps1
+      - name: Apply checked CS2 infrastructure plan
+        run: ./scripts/deploy-infrastructure.ps1
       - name: Record deployment result
         if: always()
         shell: powershell

@@ -64,13 +64,13 @@ assert pattern == {"source": ["innovatech.cs2.waf"], "detail-type": ["SQLInjecti
 workflow_dir = ROOT / ".github/workflows"
 build, deploy = (yaml.load((workflow_dir / name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
                  for name in ("build.yml", "deploy.yml"))
-assert build["on"]["push"]["branches"] == ["develop"]
+assert build["on"]["push"]["branches"] == ["develop", "main"]
 assert set(deploy["on"]) == {"workflow_dispatch"}
 job = deploy["jobs"]["deploy"]
 assert job["env"]["CS2_AWS_ACCOUNT"] == "${{ vars.AWS_ACCOUNT_ID }}"
 assert job["permissions"]["id-token"] == "write" and job["environment"] == "cs2-sandbox"
 assert job["runs-on"] == ["self-hosted", "Windows", "X64", "cs2-lab"]
-assert "github.ref == 'refs/heads/develop'" in job["if"]
+assert "github.ref == 'refs/heads/main'" in job["if"]
 oidc, = (step for step in job["steps"] if step.get("uses", "").startswith("aws-actions/configure-aws-credentials@"))
 assert oidc["with"]["role-to-assume"] == "${{ vars.AWS_ROLE_ARN }}"
 assert oidc["with"]["aws-region"] == "${{ vars.AWS_REGION }}"
