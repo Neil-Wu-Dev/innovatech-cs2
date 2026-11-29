@@ -23,7 +23,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 if ($env:RUNNER_NAME -cne 'innovatech-cs2-runner') {
     throw 'The selected runner is not innovatech-cs2-runner.'
 }
-foreach ($name in 'terraform', 'aws', 'python', 'git', 'ssh', 'scp') {
+foreach ($name in 'terraform', 'aws', 'git', 'ssh', 'scp') {
     Get-Command $name -ErrorAction Stop | Out-Null
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -110,7 +110,6 @@ try {
     $tools = Invoke-Checked terraform @('version', '-json') | ConvertFrom-Json
     if ($tools.terraform_version -notmatch '^1\.(?:1[0-9]|[2-9][0-9])\.') { throw 'Terraform 1.10 or newer within v1 is required.' }
     Invoke-Checked aws @('--version') | Out-Host
-    Invoke-Checked python @('--version') | Out-Host
     $managementScript = Join-Path $repo 'scripts/deploy-management.sh'
     $publicKey = (Get-Content -Raw -LiteralPath $managementScript |
         Invoke-Checked ssh @('-F', $sshConfig, 'cs2-management', 'bash -s -- preflight') |
@@ -138,10 +137,9 @@ try {
     $env:TF_DATA_DIR = Join-Path $runDir 'terraform'
     $env:TF_WORKSPACE = 'default'
     foreach ($entry in Get-ChildItem Env:TF_CLI_ARGS*) { Remove-Item -LiteralPath "Env:$($entry.Name)" }
-    $env:PYTHONUTF8 = '1'
-    $guard = Join-Path $repo 'scripts/check-plan.py'
+    $guard = Join-Path $PSScriptRoot 'check-plan.ps1'
     if (Test-Path -LiteralPath $state) {
-        Invoke-Checked python @($guard, $account, $region, '--state', $state)
+        & $guard -StatePath $state
     }
     $tf = @("-chdir=$tfDir")
     Invoke-Checked terraform ($tf + @('init', '-input=false', '-reconfigure', '-lockfile=readonly', "-backend-config=path=$($state.Replace('\','/'))"))
@@ -151,7 +149,7 @@ try {
         "-var-file=$varsFile", "-var=aws_account_id=$account", "-var=aws_region=$region",
         "-var=ssh_public_key=$publicKey", "-out=$plan")) | Out-Host
     $planJson = Invoke-Checked terraform ($tf + @('show', '-json', $plan))
-    $planJson | Invoke-Checked python @($guard, $account, $region)
+    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n")
     if (!(Test-Path -LiteralPath $binding)) {
         @{account = $account; region = $region} | ConvertTo-Json |
             Set-Content -LiteralPath $binding -Encoding ascii

@@ -67,7 +67,26 @@ function terraform {
             }
         }
         'plan' { $global:CS2Test.plan = ($args | Where-Object { $_ -like '-out=*' }).Substring(5) }
-        'show' { if ($args[-1] -ne $global:CS2Test.plan) { throw 'The inspected plan was not produced by this run.' }; '{"complete":true}' }
+        'show' {
+            if ($args[-1] -ne $global:CS2Test.plan) { throw 'The inspected plan was not produced by this run.' }
+            $address = if ($global:CS2Test.reject) { 'module.a1.aws_iam_role.cs1' } else { 'module.a1.aws_iam_role.scheduler' }
+            @{
+                complete = $true
+                variables = @{
+                    aws_account_id = @{ value = $env:CS2_AWS_ACCOUNT }
+                    aws_region = @{ value = $env:CS2_AWS_REGION }
+                }
+                resource_changes = @(@{
+                    address = $address
+                    mode = 'managed'
+                    provider_name = 'registry.terraform.io/hashicorp/aws'
+                    change = @{
+                        actions = @('create')
+                        after = @{ permissions_boundary = 'arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary' }
+                    }
+                })
+            } | ConvertTo-Json -Depth 10 -Compress
+        }
         'apply' {
             if ($args[-1] -ne $global:CS2Test.plan) { throw 'The applied plan was not inspected.' }
             if ($global:CS2Test.applyFails) { $global:LASTEXITCODE = 23 }
@@ -82,14 +101,9 @@ function terraform {
         }
     }
 }
-function python {
-    $global:LASTEXITCODE = 0
-    if ($args[0] -eq '--version') { return }
-    if ($args -contains '--state') { return }
-    $global:CS2Test.trace.Add('guard')
-    if (($input | Out-String) -notmatch '"complete"') { throw 'The plan guard received no JSON.' }
-    if ($global:CS2Test.reject) { $global:LASTEXITCODE = 9 }
-}
+function python { throw 'Unexpected Python invocation during Windows deployment.' }
+function python3 { throw 'Unexpected Python invocation during Windows deployment.' }
+function ssh-keygen { throw 'The existing test SSH key pair must be reused.' }
 function ssh {
     $global:LASTEXITCODE = 0
     switch -Wildcard ($args[-1]) {
@@ -115,8 +129,8 @@ function Assert-Trace([string]$Expected) {
     $global:CS2Test.trace.Clear()
 }
 
-function Test-Rejected([string]$Message) {
-    try { & "$repo/scripts/deploy.ps1" }
+function Test-Rejected([string]$Message, [string]$Entry = 'deploy.ps1') {
+    try { & "$repo/scripts/$Entry" }
     catch { if ($_.Exception.Message -like $Message) { return }; throw }
     throw 'Expected the deployment to stop.'
 }
@@ -142,16 +156,47 @@ try {
         Assert-Trace 'preflight sts'
     } finally { $lock.Dispose() }
     $global:CS2Test.reject = $true
-    Test-Rejected '*python exited*'
-    Assert-Trace 'preflight sts init validate plan show guard'
+    Test-Rejected '*outside the CS2 allowlist*'
+    Assert-Trace 'preflight sts init validate plan show'
     $global:CS2Test.reject = $false
     $global:CS2Test.applyFails = $true
     Test-Rejected '*terraform exited*'
-    Assert-Trace 'preflight sts init validate plan show guard apply'
-    New-Item -ItemType File -Path (Join-Path $root 'innovatech-cs2.tfstate') | Out-Null
+    Assert-Trace 'preflight sts init validate plan show apply'
+    $statePath = Join-Path $root 'innovatech-cs2.tfstate'
+    '{"version":4,"lineage":"fixture","resources":[]}' | Set-Content -LiteralPath $statePath
     $global:CS2Test.applyFails = $false
     & "$repo/scripts/deploy.ps1"
-    Assert-Trace 'preflight sts init validate plan show guard apply output archive upload management-deploy api-check remote-cleanup'
+    Assert-Trace 'preflight sts init validate plan show apply output archive upload management-deploy api-check remote-cleanup'
+
+    $entry = 'deploy-infrastructure.ps1'
+    & "$repo/scripts/$entry" -Preflight
+    Assert-Trace ''
+    Set-Content -LiteralPath (Join-Path $root 'cs2-ec2-admin') -Value 'fixture'
+    Set-Content -LiteralPath (Join-Path $root 'cs2-ec2-admin.pub') -Value 'ssh-ed25519 AAAA'
+    $global:CS2Test.wrongAccount = $true
+    Test-Rejected '*Unexpected AWS account*' $entry
+    Assert-Trace 'sts'
+    $global:CS2Test.wrongAccount = $false
+    $state = Get-Content -LiteralPath $statePath -Raw
+    Set-Content -LiteralPath $statePath -Value '{"version":4,"lineage":"fixture","resources":[{"module":"module.cs1","mode":"managed","type":"aws_vpc","name":"this","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]","instances":[{"attributes":{}}]}]}'
+    Test-Rejected '*Unexpected plan address*' $entry
+    Assert-Trace 'sts'
+    Set-Content -LiteralPath $statePath -Value $state
+    $lock = [IO.File]::Open((Join-Path $root 'deployment.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        Test-Rejected '*holds the state lock*' $entry
+        Assert-Trace 'sts'
+    } finally { $lock.Dispose() }
+    $global:CS2Test.reject = $true
+    Test-Rejected '*outside the CS2 allowlist*' $entry
+    Assert-Trace 'sts init validate plan show'
+    $global:CS2Test.reject = $false
+    $global:CS2Test.applyFails = $true
+    Test-Rejected '*terraform failed*' $entry
+    Assert-Trace 'sts init validate plan show apply'
+    $global:CS2Test.applyFails = $false
+    & "$repo/scripts/$entry"
+    Assert-Trace 'sts init validate plan show apply output api-check'
     if (Get-ChildItem -LiteralPath $env:RUNNER_TEMP) { throw 'Run-local deployment files were not removed.' }
     Write-Host 'Windows deployment order, persistent state, and failure gates passed without AWS or SSH.'
 } finally {

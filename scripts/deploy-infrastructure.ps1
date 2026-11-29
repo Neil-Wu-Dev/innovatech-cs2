@@ -21,7 +21,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 if ($env:RUNNER_NAME -cne 'innovatech-cs2-runner') {
     throw 'This is not the authorized CS2 Windows runner.'
 }
-foreach ($tool in @('terraform','aws','python','git','ssh-keygen')) {
+foreach ($tool in @('terraform','aws','git','ssh-keygen')) {
     Get-Command $tool -ErrorAction Stop | Out-Null
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -123,10 +123,9 @@ try {
     $env:TF_DATA_DIR = Join-Path $runDir 'terraform'
     $env:TF_WORKSPACE = 'default'
     foreach ($item in @(Get-ChildItem Env:TF_CLI_ARGS*)) { Remove-Item -LiteralPath "Env:$($item.Name)" }
-    $env:PYTHONUTF8 = '1'
-    $guard = Join-Path $repo 'scripts/check-plan.py'
+    $guard = Join-Path $PSScriptRoot 'check-plan.ps1'
     if (Test-Path -LiteralPath $state) {
-        Invoke-Native 'python' @($guard,$account,$region,'--state',$state) | Out-Host
+        & $guard -StatePath $state
     }
     $tf = @("-chdir=$tfDir")
     Invoke-Native 'terraform' ($tf + @('init','-input=false','-reconfigure','-lockfile=readonly',
@@ -137,7 +136,7 @@ try {
         "-var-file=$vars","-var=aws_account_id=$account","-var=aws_region=$region",
         "-var=ssh_public_key=$publicKey","-out=$plan")) | Out-Host
     $planJson = Invoke-Native 'terraform' ($tf + @('show','-json',$plan))
-    $planJson | Invoke-Native 'python' @($guard,$account,$region) | Out-Host
+    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n")
     if (!(Test-Path -LiteralPath $binding)) {
         @{ account=$account; region=$region } | ConvertTo-Json |
             Set-Content -LiteralPath $binding -Encoding ascii
