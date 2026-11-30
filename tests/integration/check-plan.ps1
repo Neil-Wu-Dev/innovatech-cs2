@@ -108,17 +108,67 @@ try {
     Assert-Rejected { & $guard -StatePath $statePath } '*Unexpected project ownership*'
 } finally { Remove-Item -LiteralPath $statePath }
 
-$deployPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/github-deploy.json') | ConvertFrom-Json -AsHashtable
+$bootstrap = Join-Path $repo 'scripts/bootstrap-deploy-permissions.ps1'
+$writePolicy = & $bootstrap -Mode Managed -PrintPolicy | ConvertFrom-Json -AsHashtable
+$deployPolicy = & $bootstrap -Mode Inline -PrintPolicy | ConvertFrom-Json -AsHashtable
+$readPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/github-deploy-read.json') | ConvertFrom-Json -AsHashtable
 $execPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/execution-boundary.json') | ConvertFrom-Json -AsHashtable
-$tagsGrants = @($deployPolicy.Statement | Where-Object { $_.Effect -ceq 'Allow' -and $_.Action -ccontains 'ec2:DescribeTags' })
-$ec2RegionFences = @($deployPolicy.Statement | Where-Object {
-    $_.Effect -ceq 'Deny' -and $_.Action -ccontains 'ec2:*' -and $_.Resource -ceq '*' -and
-    $_.Condition.Count -eq 1 -and $_.Condition.StringNotEquals.Count -eq 1 -and
-    $_.Condition.StringNotEquals['aws:RequestedRegion'] -ceq $region
+
+function Copy-Policy($Policy) { ConvertTo-Json $Policy -Depth 40 | ConvertFrom-Json -AsHashtable }
+function Assert-RegionalFence($Policy) {
+    $fences = @($Policy.Statement | Where-Object {
+        $_.Effect -ceq 'Deny' -and $_.Action -ccontains 'ec2:*' -and $_.Resource -ceq '*' -and $_.Count -eq 4 -and
+        ($_.Condition | ConvertTo-Json -Compress) -ceq ('{"StringNotEquals":{"aws:RequestedRegion":"' + $region + '"}}')
+    })
+    if ($fences.Count -ne 1) { throw 'Missing the explicit EC2 regional deny.' }
+}
+function Assert-Ec2ReadPolicy($Policy, [switch]$Inline) {
+    if ($Inline) { Assert-RegionalFence $Policy }
+    $regionalAllow = '{"StringEquals":{"aws:RequestedRegion":"' + $region + '"}}'
+    $allows = @($Policy.Statement | Where-Object Effect -CEQ 'Allow')
+    $actions = $allows | ForEach-Object { $_.Action }
+    if ($actions | Where-Object { $_ -match '^\*|^ec2:.*[?*]' }) { throw 'Unexpected wildcard grant in the deployment policy.' }
+    foreach ($required in 'ec2:DescribeInstances','ec2:DescribeInstanceStatus','ec2:DescribeInstanceTypes',
+        'ec2:DescribeInstanceCreditSpecifications','ec2:DescribeTags') {
+        $grants = @($allows | Where-Object { $_.Action -ccontains $required })
+        if ($grants.Count -ne 1 -or $grants[0].Resource -cne '*' -or $grants[0].NotResource) {
+            throw "Missing or invalid EC2 read: $required."
+        }
+        $condition = $grants[0].Condition
+        if ((!$Inline -or $condition) -and ($condition | ConvertTo-Json -Compress) -cne $regionalAllow) {
+            throw "Missing or invalid EC2 regional allow: $required."
+        }
+    }
+}
+Assert-Ec2ReadPolicy $readPolicy
+Assert-Ec2ReadPolicy $deployPolicy -Inline
+Assert-RegionalFence $writePolicy
+$readActions = @($readPolicy.Statement | ForEach-Object {
+    if ($_.Effect -cne 'Allow') { throw 'Expected read-only allow statements in the managed policy.' }
+    $_.Action
 })
-if ($tagsGrants.Count -ne 1 -or $tagsGrants[0].Action -cnotcontains 'ec2:DescribeInstances' -or
-    $tagsGrants[0].Resource -cne '*' -or $ec2RegionFences.Count -ne 1) {
-    throw 'Expected the inline EC2 read permission and regional fence for DescribeTags.'
+$writeActions = @($writePolicy.Statement | Where-Object Effect -CEQ 'Allow' | ForEach-Object { $_.Action })
+if ($readActions | Where-Object { $_ -cnotmatch '^(\w+:(Get|Describe|List)[A-Za-z]+|apigateway:GET)$' -or $writeActions -ccontains $_ }) {
+    throw 'The managed policy must contain only read actions, separate from the inline write policy.'
+}
+
+$brokenRead = Copy-Policy $readPolicy
+$brokenGrant = $brokenRead.Statement | Where-Object { $_.Action -ccontains 'ec2:DescribeTags' }
+$brokenGrant.Action = @($brokenGrant.Action | Where-Object { $_ -cne 'ec2:DescribeTags' })
+Assert-Rejected { Assert-Ec2ReadPolicy $brokenRead } '*Missing or invalid EC2 read: ec2:DescribeTags*'
+$brokenRead = Copy-Policy $readPolicy
+($brokenRead.Statement | Where-Object { $_.Action -ccontains 'ec2:DescribeTags' }).Remove('Condition') | Out-Null
+Assert-Rejected { Assert-Ec2ReadPolicy $brokenRead } '*Missing or invalid EC2 regional allow*'
+$brokenInline = Copy-Policy $deployPolicy
+$brokenInline.Statement = @($brokenInline.Statement | Where-Object { $_.Effect -cne 'Deny' -or $_.Action -cnotcontains 'ec2:*' })
+Assert-Rejected { Assert-Ec2ReadPolicy $brokenInline -Inline } '*Missing the explicit EC2 regional deny*'
+Assert-Rejected { Assert-Ec2ReadPolicy $writePolicy -Inline } '*Missing or invalid EC2 read*'
+
+foreach ($policy in $writePolicy,$deployPolicy) {
+    $deletes = @($policy.Statement | Where-Object { $_.Effect -ceq 'Allow' -and $_.Action -ccontains 'apigateway:DELETE' })
+    if ($deletes.Count -ne 1 -or $deletes[0].Resource -cne 'arn:aws:apigateway:eu-west-1::/restapis/1rxz3t85f1/deployments/pj5dlg') {
+        throw 'API Gateway deletion must be restricted to the obsolete deployment.'
+    }
 }
 $roles = 'event-processor', 'block-ip', 'unblock-ip', 'scheduler' | ForEach-Object { "$prefix$_" }
 $denies = @($deployPolicy.Statement | Where-Object { $_.Action -ceq 'iam:*' })
@@ -136,4 +186,132 @@ foreach ($role in $roles) {
 }
 $passes = @($execPolicy.Statement | Where-Object { $_.Action -ceq 'iam:PassRole' })
 if ($passes.Count -ne 1 -or $passes[0].Resource -cne "${prefix}scheduler") { throw 'Unexpected runtime PassRole permission.' }
-Write-Host 'Terraform plan, state, Boundary, and IAM isolation tests passed.'
+
+. (Join-Path $repo 'scripts/recover-infrastructure-state.ps1')
+function Get-BootstrapDocument([string]$Uri) {
+    if (!$Uri.StartsWith('file://', 'Ordinal')) { throw 'Expected an AWS CLI policy file URI.' }
+    Get-Content -Raw -LiteralPath $Uri.Substring(7) | ConvertFrom-Json -AsHashtable
+}
+function Assert-BootstrapTarget([string]$Role, [string]$PolicyArn) {
+    if ($Role -cne $deploymentRole -or $PolicyArn -cne $readArn) { throw 'Bootstrap used the wrong role or managed policy.' }
+}
+function aws {
+    $global:LASTEXITCODE = 0
+    switch ("$($args[0])/$($args[1])") {
+        'sts/get-caller-identity' { @{ Account = $account; Arn = $fixture.principal } | ConvertTo-Json -Compress }
+        'iam/list-role-policies' {
+            if ($args[3] -cne $deploymentRole) { throw 'Bootstrap listed an unexpected role.' }
+            '{"PolicyNames":["cs2-deploy-inline"]}'
+        }
+        'iam/get-policy' {
+            Assert-BootstrapTarget $deploymentRole $args[3]
+            if ($fixture.managed) { '{"Policy":{"DefaultVersionId":"v1"}}' }
+            else {
+                $global:LASTEXITCODE = 254
+                'An error occurred (NoSuchEntity) when calling the GetPolicy operation'
+            }
+        }
+        'iam/create-policy' {
+            if ($args[3] -cne "$deploymentRole-read" -or $fixture.managed) { throw 'Unexpected managed policy creation.' }
+            $fixture.managed = Get-BootstrapDocument $args[5]
+        }
+        'iam/get-policy-version' {
+            Assert-BootstrapTarget $deploymentRole $args[3]
+            if ($args[5] -cne 'v1') { throw 'Bootstrap read an unexpected managed policy version.' }
+            @{ PolicyVersion = @{ Document = $fixture.managed } } | ConvertTo-Json -Compress -Depth 40
+        }
+        'iam/attach-role-policy' {
+            Assert-BootstrapTarget $args[3] $args[5]
+            if (!$fixture.managed) { throw 'Bootstrap attempted to attach a missing policy.' }
+            if (!$fixture.suppressAttachment) { $fixture.attached = $args[5] }
+        }
+        'iam/put-role-policy' {
+            if ($args[3] -cne $deploymentRole -or $args[5] -cne 'cs2-deploy-inline') { throw 'Bootstrap wrote an unexpected inline policy.' }
+            $fixture.inline = Get-BootstrapDocument $args[7]
+        }
+        'ec2/describe-instances' {
+            Assert-RecoveryRead 'ec2:DescribeInstances'
+            $fixture.instance | ConvertTo-Json -Compress -Depth 8
+        }
+        'ec2/describe-instance-status' {
+            Assert-RecoveryRead 'ec2:DescribeInstanceStatus'
+            if ($fixture.errorCode) {
+                $global:LASTEXITCODE = 254
+                "An error occurred ($($fixture.errorCode)) when calling the DescribeInstanceStatus operation"
+            } else {
+                @{ InstanceId = $fixture.instance.InstanceId; InstanceStatus = @{ Status = $fixture.status }; SystemStatus = @{ Status = 'ok' } } |
+                    ConvertTo-Json -Compress
+            }
+        }
+        default { throw 'Unexpected test AWS operation.' }
+    }
+}
+function Assert-RecoveryRead([string]$Action) {
+    $statements = @($fixture.inline.Statement)
+    if ($fixture.attached -ceq $readArn) { $statements += $fixture.managed.Statement }
+    if (!($statements | Where-Object { $_.Effect -ceq 'Allow' -and $_.Action -ccontains $Action })) {
+        throw "The bootstrapped permissions do not cover $Action."
+    }
+}
+function Assert-BootstrapDocument($Actual, $Expected) {
+    if ((ConvertTo-Json $Actual -Compress -Depth 40) -cne (ConvertTo-Json $Expected -Compress -Depth 40)) {
+        throw 'Bootstrap installed a document that differs from the checked policy.'
+    }
+}
+function Assert-ManagedBootstrap {
+    if ($fixture.attached -cne $readArn) { throw 'Bootstrap did not attach the read policy to the deploy role.' }
+    Assert-BootstrapDocument $fixture.managed $readPolicy
+    Assert-BootstrapDocument $fixture.inline $writePolicy
+}
+function Assert-RecoveryFailure([string]$Category) {
+    try { Assert-Cs2ResourceHealthy $resource $expected $region }
+    catch {
+        if ($_.Exception.Data['RecoveryCategory'] -ceq $Category) { return }
+        throw
+    }
+    throw "Expected recovery to stop with $Category."
+}
+$deploymentRole = 'innovatech-cs2-github-deploy'
+$readArn = "arn:aws:iam::${account}:policy/$deploymentRole-read"
+$fixture = @{
+    principal = "arn:aws:sts::${account}:assumed-role/cs2-bootstrap-fixture/test"
+    managed = $null; inline = $null; attached = $null; suppressAttachment = $true
+    errorCode = $null; status = 'ok'
+    instance = @{
+        InstanceId = 'i-00000000000000001'; InstanceType = 't3.small'; SubnetId = 'subnet-test'
+        PrivateIpAddress = '10.72.0.10'; State = @{ Name = 'running' }
+        Tags = @(@{ Key = 'Project'; Value = 'innovatech-cs2' })
+    }
+}
+$resource = @{ Id = $fixture.instance.InstanceId; Type = 'aws_instance' }
+$expected = @{ instance_type = 't3.small'; subnet_id = 'subnet-test'; private_ip = '10.72.0.10' }
+Assert-Rejected { & $bootstrap -Mode Managed -Apply; Assert-ManagedBootstrap } '*did not attach the read policy*'
+Assert-Rejected { Assert-Cs2ResourceHealthy $resource $expected $region } '*permissions do not cover ec2:DescribeInstances*'
+$fixture.suppressAttachment = $false
+& $bootstrap -Mode Managed -Apply
+Assert-ManagedBootstrap
+Assert-Cs2ResourceHealthy $resource $expected $region
+
+$fixture.managed = $null
+$fixture.attached = $null
+& $bootstrap -Mode Inline -Apply
+Assert-BootstrapDocument $fixture.inline $deployPolicy
+if ($fixture.managed -or $fixture.attached) { throw 'Inline bootstrap used the managed policy path.' }
+$fixture.inline = $writePolicy
+Assert-Rejected { Assert-Cs2ResourceHealthy $resource $expected $region } '*permissions do not cover ec2:DescribeInstances*'
+$fixture.inline = $deployPolicy
+Assert-Cs2ResourceHealthy $resource $expected $region
+$fixture.errorCode = 'UnauthorizedOperation'
+Assert-RecoveryFailure 'AwsAccessDenied'
+$fixture.errorCode = 'RequestLimitExceeded'
+Assert-RecoveryFailure 'AwsTemporaryError'
+$fixture.errorCode = 'InvalidInstanceID.NotFound'
+Assert-RecoveryFailure 'ResourceMissing'
+$fixture.errorCode = $null
+$fixture.status = 'impaired'
+Assert-RecoveryFailure 'ResourceUnhealthy'
+$fixture.instance.SubnetId = 'foreign-subnet'
+Assert-RecoveryFailure 'ConfigurationMismatch'
+$fixture.instance.Tags[0].Value = 'innovatech-cs1'
+Assert-RecoveryFailure 'StateMismatch'
+Write-Host 'Terraform plan, state, Boundary, IAM bootstrap, and EC2 recovery tests passed.'
