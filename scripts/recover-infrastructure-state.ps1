@@ -11,7 +11,7 @@ function Get-Cs2RecoveryJson([string]$Tool, [string[]]$Arguments) {
         '^(UnauthorizedOperation|AccessDenied|AccessDeniedException|ForbiddenException|Client\.UnauthorizedOperation)$' {
             Stop-Cs2Recovery 'AwsAccessDenied' "$operation was denied ($code)."
         }
-        '^(InvalidInstanceID\.NotFound|ResourceNotFoundException|NotFoundException)$' {
+        '^(InvalidInstanceID\.NotFound|InvalidAllocationID\.NotFound|WAFNonexistentItemException|ResourceNotFoundException|NotFoundException)$' {
             Stop-Cs2Recovery 'ResourceMissing' "$operation could not find the resource ($code)."
         }
         '^(Throttl\w*|TooManyRequestsException|RequestLimitExceeded|ServiceUnavailable\w*|Internal\w*|RequestTimeout\w*)$' {
@@ -79,6 +79,33 @@ function Get-Cs2RecoveryResources([System.Collections.IDictionary]$Snapshot) {
             @{ Address = $address; Id = $id; Type = $spec.Type; Tainted = $instance['status'] -ceq 'tainted' }
         }
     }
+    foreach ($spec in @(
+        @{ Module = 'module.network'; Type = 'aws_eip'; Name = 'gateway' }
+        @{ Module = 'module.a1'; Type = 'aws_wafv2_web_acl_association'; Name = 'mock' }
+    )) {
+        $entries = @($Snapshot['resources'] | Where-Object {
+            $_['module'] -ceq $spec.Module -and $_['mode'] -ceq 'managed' -and
+            $_['type'] -ceq $spec.Type -and $_['name'] -ceq $spec.Name
+        } | ForEach-Object { $_['instances'] })
+        if (!$entries) { continue }
+        $address = "$($spec.Module).$($spec.Type).$($spec.Name)"
+        if ($entries.Count -ne 1 -or $entries[0]['deposed'] -or $entries[0].Contains('index_key')) {
+            Stop-Cs2Recovery 'StateMismatch' "Expected one active state instance for $address."
+        }
+        $attributes = $entries[0]['attributes']
+        $id = $attributes['id']
+        if ($spec.Type -ceq 'aws_eip') {
+            if ($id -cnotmatch '^eipalloc-[a-f0-9]{17}$' -or
+                $attributes['tags_all']['Project'] -cne 'innovatech-cs2') {
+                Stop-Cs2Recovery 'StateMismatch' 'Unexpected Gateway EIP identity or ownership in state.'
+            }
+        } elseif ($attributes['resource_arn'] -cne 'arn:aws:apigateway:eu-west-1::/restapis/1rxz3t85f1/stages/cs2' -or
+            $attributes['web_acl_arn'] -cnotmatch '^arn:aws:wafv2:eu-west-1:228755392058:regional/webacl/innovatech-cs2-mock/[a-f0-9-]{36}$' -or
+            $id -cne "$($attributes['web_acl_arn']),$($attributes['resource_arn'])") {
+            Stop-Cs2Recovery 'StateMismatch' 'Unexpected WAF ACL or stage identity in state.'
+        }
+        @{ Address = $address; Id = $id; Type = $spec.Type; Tainted = $entries[0]['status'] -ceq 'tainted' }
+    }
 }
 
 function Get-Cs2MatchingPlanChange($Plan, $Resource) {
@@ -123,6 +150,29 @@ function Assert-Cs2ResourceHealthy($Resource, $Expected, [string]$Region) {
         }
         if (!$Expected['source_code_hash'] -or $function['CodeSha256'] -cne $Expected['source_code_hash']) {
             Stop-Cs2Recovery 'ConfigurationMismatch' 'The deployed Lambda code hash differs from Terraform.'
+        }
+    } elseif ($Resource.Type -ceq 'aws_eip') {
+        $address = Get-Cs2RecoveryJson 'aws' @('ec2','describe-addresses','--allocation-ids',$id,
+            '--region',$Region,'--query','Addresses[0]','--output','json')
+        if (!$address) { Stop-Cs2Recovery 'ResourceMissing' 'The Gateway EIP allocation is missing.' }
+        $ownership = @($address['Tags'] | Where-Object { $_['Key'] -ceq 'Project' -and $_['Value'] -ceq 'innovatech-cs2' })
+        if ($address['AllocationId'] -cne $id -or $ownership.Count -ne 1) {
+            Stop-Cs2Recovery 'StateMismatch' 'Gateway EIP identity or ownership differs from state.'
+        }
+        if (!$address['AssociationId'] -or $address['AssociationId'] -cne $Expected['association_id'] -or
+            !$Expected['instance'] -or $address['InstanceId'] -cne $Expected['instance'] -or
+            $address['PublicIp'] -cne $Expected['public_ip']) {
+            Stop-Cs2Recovery 'ConfigurationMismatch' 'Gateway EIP is not attached to the expected instance as planned.'
+        }
+    } elseif ($Resource.Type -ceq 'aws_wafv2_web_acl_association') {
+        if ($id -cne "$($Expected['web_acl_arn']),$($Expected['resource_arn'])") {
+            Stop-Cs2Recovery 'ConfigurationMismatch' 'The refreshed WAF association targets a different ACL or stage.'
+        }
+        $association = Get-Cs2RecoveryJson 'aws' @('wafv2','get-web-acl-for-resource','--resource-arn',$Expected['resource_arn'],
+            '--region',$Region,'--output','json')
+        if (!$association['WebACL']) { Stop-Cs2Recovery 'ResourceMissing' 'The CS2 stage has no live WAF association.' }
+        if ($association['WebACL']['ARN'] -cne $Expected['web_acl_arn']) {
+            Stop-Cs2Recovery 'ConfigurationMismatch' 'The CS2 stage is associated with a different WebACL.'
         }
     } else {
         $instance = Get-Cs2RecoveryJson 'aws' @('ec2','describe-instances','--instance-ids',$id,'--region',$Region,

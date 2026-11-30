@@ -128,7 +128,7 @@ function Assert-Ec2ReadPolicy($Policy, [switch]$Inline) {
     $allows = @($Policy.Statement | Where-Object Effect -CEQ 'Allow')
     $actions = $allows | ForEach-Object { $_.Action }
     if ($actions | Where-Object { $_ -match '^\*|^ec2:.*[?*]' }) { throw 'Unexpected wildcard grant in the deployment policy.' }
-    foreach ($required in 'ec2:DescribeInstances','ec2:DescribeInstanceStatus','ec2:DescribeInstanceTypes',
+    foreach ($required in 'ec2:DescribeAddressesAttribute','ec2:DescribeInstances','ec2:DescribeInstanceStatus','ec2:DescribeInstanceTypes',
         'ec2:DescribeInstanceCreditSpecifications','ec2:DescribeTags') {
         $grants = @($allows | Where-Object { $_.Action -ccontains $required })
         if ($grants.Count -ne 1 -or $grants[0].Resource -cne '*' -or $grants[0].NotResource) {
@@ -143,6 +143,25 @@ function Assert-Ec2ReadPolicy($Policy, [switch]$Inline) {
 Assert-Ec2ReadPolicy $readPolicy
 Assert-Ec2ReadPolicy $deployPolicy -Inline
 Assert-RegionalFence $writePolicy
+$webAcl = "arn:aws:wafv2:${region}:${account}:regional/webacl/innovatech-cs2-mock/*"
+$stage = "arn:aws:apigateway:${region}::/restapis/1rxz3t85f1/stages/cs2"
+function Assert-WafReadPolicy($Policy) {
+    foreach ($action in 'wafv2:GetWebACL','wafv2:GetWebACLForResource') {
+        $expectedResources = @($webAcl)
+        if ($action -ceq 'wafv2:GetWebACLForResource') { $expectedResources += $stage }
+        $grants = @($Policy.Statement | Where-Object { $_.Effect -ceq 'Allow' -and $_.Action -ccontains $action })
+        $resources = @($grants | ForEach-Object Resource)
+        if (!$resources -or ($grants | Where-Object { $_.Condition -or $_.NotResource }) -or
+            (Compare-Object $expectedResources $resources -CaseSensitive)) {
+            throw "Unexpected WAF resources for $action."
+        }
+    }
+}
+Assert-WafReadPolicy $readPolicy
+Assert-WafReadPolicy $deployPolicy
+$brokenWaf = Copy-Policy $readPolicy
+($brokenWaf.Statement | Where-Object { $_.Resource -ceq $stage }).Resource = '*'
+Assert-Rejected { Assert-WafReadPolicy $brokenWaf } '*Unexpected WAF resources for wafv2:GetWebACLForResource*'
 $readActions = @($readPolicy.Statement | ForEach-Object {
     if ($_.Effect -cne 'Allow') { throw 'Expected read-only allow statements in the managed policy.' }
     $_.Action
@@ -156,6 +175,10 @@ $brokenRead = Copy-Policy $readPolicy
 $brokenGrant = $brokenRead.Statement | Where-Object { $_.Action -ccontains 'ec2:DescribeTags' }
 $brokenGrant.Action = @($brokenGrant.Action | Where-Object { $_ -cne 'ec2:DescribeTags' })
 Assert-Rejected { Assert-Ec2ReadPolicy $brokenRead } '*Missing or invalid EC2 read: ec2:DescribeTags*'
+$missingAddressRead = Copy-Policy $deployPolicy
+$brokenGrant = $missingAddressRead.Statement | Where-Object { $_.Action -ccontains 'ec2:DescribeAddressesAttribute' }
+$brokenGrant.Action = @($brokenGrant.Action | Where-Object { $_ -cne 'ec2:DescribeAddressesAttribute' })
+Assert-Rejected { Assert-Ec2ReadPolicy $missingAddressRead -Inline } '*Missing or invalid EC2 read: ec2:DescribeAddressesAttribute*'
 $brokenRead = Copy-Policy $readPolicy
 ($brokenRead.Statement | Where-Object { $_.Action -ccontains 'ec2:DescribeTags' }).Remove('Condition') | Out-Null
 Assert-Rejected { Assert-Ec2ReadPolicy $brokenRead } '*Missing or invalid EC2 regional allow*'
@@ -205,7 +228,9 @@ function aws {
         }
         'iam/get-policy' {
             Assert-BootstrapTarget $deploymentRole $args[3]
-            if ($fixture.managed) { '{"Policy":{"DefaultVersionId":"v1"}}' }
+            if ($fixture.managed) {
+                @{ Policy = @{ DefaultVersionId = $fixture.version; PermissionsBoundaryUsageCount = 0 } } | ConvertTo-Json -Compress
+            }
             else {
                 $global:LASTEXITCODE = 254
                 'An error occurred (NoSuchEntity) when calling the GetPolicy operation'
@@ -215,19 +240,48 @@ function aws {
             if ($args[3] -cne "$deploymentRole-read" -or $fixture.managed) { throw 'Unexpected managed policy creation.' }
             $fixture.managed = Get-BootstrapDocument $args[5]
         }
+        'iam/list-entities-for-policy' {
+            Assert-BootstrapTarget $deploymentRole $args[3]
+            $roles = @()
+            if ($fixture.attached) { $roles += @{ RoleName = $deploymentRole } }
+            if ($fixture.foreignAttachment) { $roles += @{ RoleName = 'foreign-role' } }
+            @{ PolicyRoles = $roles; PolicyUsers = @(); PolicyGroups = @() } | ConvertTo-Json -Compress -Depth 8
+        }
         'iam/get-policy-version' {
             Assert-BootstrapTarget $deploymentRole $args[3]
-            if ($args[5] -cne 'v1') { throw 'Bootstrap read an unexpected managed policy version.' }
+            if ($args[5] -cne $fixture.version) { throw 'Bootstrap read an unexpected managed policy version.' }
             @{ PolicyVersion = @{ Document = $fixture.managed } } | ConvertTo-Json -Compress -Depth 40
+        }
+        'iam/create-policy-version' {
+            Assert-BootstrapTarget $deploymentRole $args[3]
+            if ($args[6] -cne '--set-as-default' -or $fixture.version -cne 'v1') { throw 'Expected one new default version.' }
+            $fixture.managed = Get-BootstrapDocument $args[5]
+            $fixture.version = 'v2'
+            '{"PolicyVersion":{"IsDefaultVersion":true,"VersionId":"v2"}}'
         }
         'iam/attach-role-policy' {
             Assert-BootstrapTarget $args[3] $args[5]
-            if (!$fixture.managed) { throw 'Bootstrap attempted to attach a missing policy.' }
+            if (!$fixture.managed -or $fixture.attached) { throw 'Bootstrap attempted to attach a missing or already attached policy.' }
             if (!$fixture.suppressAttachment) { $fixture.attached = $args[5] }
+        }
+        'iam/list-attached-role-policies' {
+            if ($args[3] -cne $deploymentRole) { throw 'Bootstrap checked an unexpected role.' }
+            if ($fixture.attached) {
+                @{ AttachedPolicies = @(@{ PolicyArn = $fixture.attached }) } | ConvertTo-Json -Compress
+            } else { '{"AttachedPolicies":[]}' }
         }
         'iam/put-role-policy' {
             if ($args[3] -cne $deploymentRole -or $args[5] -cne 'cs2-deploy-inline') { throw 'Bootstrap wrote an unexpected inline policy.' }
             $fixture.inline = Get-BootstrapDocument $args[7]
+        }
+        'ec2/describe-addresses' {
+            Assert-RecoveryRead 'ec2:DescribeAddresses'
+            $fixture.eip | ConvertTo-Json -Compress -Depth 8
+        }
+        'wafv2/get-web-acl-for-resource' {
+            Assert-RecoveryRead 'wafv2:GetWebACLForResource'
+            Assert-RecoveryRead 'wafv2:GetWebACL'
+            @{ WebACL = @{ ARN = $fixture.associatedAcl } } | ConvertTo-Json -Compress -Depth 8
         }
         'ec2/describe-instances' {
             Assert-RecoveryRead 'ec2:DescribeInstances'
@@ -275,7 +329,8 @@ $deploymentRole = 'innovatech-cs2-github-deploy'
 $readArn = "arn:aws:iam::${account}:policy/$deploymentRole-read"
 $fixture = @{
     principal = "arn:aws:sts::${account}:assumed-role/cs2-bootstrap-fixture/test"
-    managed = $null; inline = $null; attached = $null; suppressAttachment = $true
+    managed = $null; inline = $writePolicy; attached = $null; suppressAttachment = $true
+    version = 'v1'; foreignAttachment = $false
     errorCode = $null; status = 'ok'
     instance = @{
         InstanceId = 'i-00000000000000001'; InstanceType = 't3.small'; SubnetId = 'subnet-test'
@@ -291,6 +346,16 @@ $fixture.suppressAttachment = $false
 & $bootstrap -Mode Managed -Apply
 Assert-ManagedBootstrap
 Assert-Cs2ResourceHealthy $resource $expected $region
+$fixture.managed = Copy-Policy $readPolicy
+$eipGrant = $fixture.managed.Statement | Where-Object { $_.Action -ccontains 'ec2:DescribeAddressesAttribute' }
+$eipGrant.Action = @($eipGrant.Action | Where-Object { $_ -cne 'ec2:DescribeAddressesAttribute' })
+$fixture.foreignAttachment = $true
+Assert-Rejected { & $bootstrap -Mode Managed -Apply } '*in use outside the deployment role*'
+$fixture.foreignAttachment = $false
+& $bootstrap -Mode Managed -Apply
+if ($fixture.version -cne 'v2') { throw 'Bootstrap did not promote the existing managed policy.' }
+Assert-ManagedBootstrap
+& $bootstrap -Mode Managed -Apply
 
 $fixture.managed = $null
 $fixture.attached = $null
@@ -301,6 +366,22 @@ $fixture.inline = $writePolicy
 Assert-Rejected { Assert-Cs2ResourceHealthy $resource $expected $region } '*permissions do not cover ec2:DescribeInstances*'
 $fixture.inline = $deployPolicy
 Assert-Cs2ResourceHealthy $resource $expected $region
+$fixture.eip = @{
+    AllocationId = 'eipalloc-00000000000000001'; AssociationId = 'eipassoc-00000000000000001'
+    InstanceId = $fixture.instance.InstanceId; PublicIp = '192.0.2.10'
+    Tags = @(@{ Key = 'Project'; Value = 'innovatech-cs2' })
+}
+$eip = @{ Type = 'aws_eip'; Id = $fixture.eip.AllocationId }
+$expectedEip = @{ instance = $fixture.eip.InstanceId; public_ip = $fixture.eip.PublicIp; association_id = $fixture.eip.AssociationId }
+Assert-Cs2ResourceHealthy $eip $expectedEip $region
+$fixture.eip.InstanceId = 'i-00000000000000002'
+Assert-Rejected { Assert-Cs2ResourceHealthy $eip $expectedEip $region } '*not attached to the expected instance*'
+$expectedWaf = @{ web_acl_arn = $webAcl.Replace('*','00000000-0000-0000-0000-000000000001'); resource_arn = $stage }
+$association = @{ Type = 'aws_wafv2_web_acl_association'; Id = "$($expectedWaf.web_acl_arn),$stage" }
+$fixture.associatedAcl = $expectedWaf.web_acl_arn
+Assert-Cs2ResourceHealthy $association $expectedWaf $region
+$fixture.associatedAcl = $fixture.associatedAcl.Replace('innovatech-cs2-mock','other')
+Assert-Rejected { Assert-Cs2ResourceHealthy $association $expectedWaf $region } '*associated with a different WebACL*'
 $fixture.errorCode = 'UnauthorizedOperation'
 Assert-RecoveryFailure 'AwsAccessDenied'
 $fixture.errorCode = 'RequestLimitExceeded'

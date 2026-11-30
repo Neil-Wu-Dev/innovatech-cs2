@@ -199,6 +199,20 @@ try {
             $_['mode'] -ceq 'managed' -and ($_['change']['actions'].Count -ne 1 -or $_['change']['actions'][0] -cne 'no-op')
         })
         if ($changes) { throw "Recovery Apply completed, but a second full plan still changes: $($changes['address'] -join ', ')." }
+        $postApplyState = Get-Content -Raw -LiteralPath $state | ConvertFrom-Json -AsHashtable
+        foreach ($resource in @(Get-Cs2RecoveryResources $postApplyState)) {
+            $expected = Get-Cs2MatchingPlanChange $repeat $resource
+            Assert-Cs2ResourceHealthy $resource $expected $region
+        }
+        foreach ($address in 'module.network.aws_eip.gateway','module.a1.aws_wafv2_web_acl_association.mock',
+            'module.network.aws_route.internet','module.network.aws_route.private["monitoring"]',
+            'module.network.aws_route.private["soar"]','module.network.aws_route.vpn["monitoring"]',
+            'module.network.aws_route.vpn["soar"]','module.a1.aws_cloudwatch_event_bus.a1',
+            'module.a1.aws_cloudwatch_event_rule.sqli','module.a1.aws_cloudwatch_event_target.block',
+            'module.a1.aws_scheduler_schedule.reconcile') {
+            $verified = @($repeat['resource_changes'] | Where-Object { $_['address'] -ceq $address -and $_['change']['after']['id'] })
+            if ($verified.Count -ne 1) { throw "The refreshed plan could not verify $address." }
+        }
         Write-Host 'The second full Terraform plan has no managed resource changes.'
     }
     Write-Host 'CS2 AWS infrastructure Apply and Mock API verification PASSED.'

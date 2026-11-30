@@ -102,16 +102,34 @@ $file = New-TemporaryFile
 try {
     if ($Mode -ceq 'Managed') {
         $policy = Invoke-Cs2BootstrapAws @('iam','get-policy','--policy-arn',$managedArn) -AllowMissing
+        $attached = $false
+        Set-Content -LiteralPath $file -Value $readJson -Encoding ascii
+        $documentUri = "file://$($file.FullName)"
         if (!$policy) {
-            Set-Content -LiteralPath $file -Value $readJson -Encoding ascii
-            $null = Invoke-Cs2BootstrapAws @('iam','create-policy','--policy-name',$managedName,'--policy-document',"file://$($file.FullName)")
+            $null = Invoke-Cs2BootstrapAws @('iam','create-policy','--policy-name',$managedName,'--policy-document',$documentUri)
         } else {
+            $entities = Invoke-Cs2BootstrapAws @('iam','list-entities-for-policy','--policy-arn',$managedArn)
+            if ($entities.PolicyUsers -or $entities.PolicyGroups -or
+                @($entities.PolicyRoles | Where-Object RoleName -CNE $role).Count -or
+                $policy.Policy.PermissionsBoundaryUsageCount) {
+                throw 'The CS2 read policy is in use outside the deployment role or as a permissions boundary.'
+            }
+            $attached = @($entities.PolicyRoles | Where-Object RoleName -CEQ $role).Count -eq 1
             $version = Invoke-Cs2BootstrapAws @('iam','get-policy-version','--policy-arn',$managedArn,'--version-id',$policy.Policy.DefaultVersionId)
             if ((ConvertTo-Cs2PolicyJson $version.PolicyVersion.Document) -cne $readJson) {
-                throw 'The existing managed policy differs from the checked-in read policy. Review it before replacing it.'
+                # IAM promotes the new version without detaching the role. Prior versions are retained.
+                $updated = Invoke-Cs2BootstrapAws @('iam','create-policy-version','--policy-arn',$managedArn,
+                    '--policy-document',$documentUri,'--set-as-default')
+                if (!$updated.PolicyVersion.IsDefaultVersion) { throw 'IAM did not promote the new CS2 read policy version.' }
             }
         }
-        $null = Invoke-Cs2BootstrapAws @('iam','attach-role-policy','--role-name',$role,'--policy-arn',$managedArn)
+        if (!$attached) { $null = Invoke-Cs2BootstrapAws @('iam','attach-role-policy','--role-name',$role,'--policy-arn',$managedArn) }
+        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+            if ($attempt) { Start-Sleep -Seconds 2 }
+            $attachments = Invoke-Cs2BootstrapAws @('iam','list-attached-role-policies','--role-name',$role)
+            if (@($attachments.AttachedPolicies | Where-Object PolicyArn -CEQ $managedArn).Count -eq 1) { break }
+        }
+        if ($attempt -eq 3) { throw 'Bootstrap did not attach the read policy to the deploy role.' }
     }
     Set-Content -LiteralPath $file -Value $inlineJson -Encoding ascii
     $null = Invoke-Cs2BootstrapAws @('iam','put-role-policy','--role-name',$role,'--policy-name',$InlinePolicyName,
