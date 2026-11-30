@@ -161,8 +161,9 @@ function Assert-Cs2ResourceHealthy($Resource, $Expected, [string]$Region) {
         }
         if (!$address['AssociationId'] -or $address['AssociationId'] -cne $Expected['association_id'] -or
             !$Expected['instance'] -or $address['InstanceId'] -cne $Expected['instance'] -or
+            !$Expected['network_interface'] -or $address['NetworkInterfaceId'] -cne $Expected['network_interface'] -or
             $address['PublicIp'] -cne $Expected['public_ip']) {
-            Stop-Cs2Recovery 'ConfigurationMismatch' 'Gateway EIP is not attached to the expected instance as planned.'
+            Stop-Cs2Recovery 'ConfigurationMismatch' 'Gateway EIP is not attached to the expected instance and interface as planned.'
         }
     } elseif ($Resource.Type -ceq 'aws_wafv2_web_acl_association') {
         if ($id -cne "$($Expected['web_acl_arn']),$($Expected['resource_arn'])") {
@@ -212,6 +213,37 @@ function Assert-Cs2ResourceHealthy($Resource, $Expected, [string]$Region) {
     }
 }
 
+function Assert-Cs2GatewayTopology($Plan, $Resources) {
+    $eip = $Resources | Where-Object Address -CEQ 'module.network.aws_eip.gateway'
+    if (!$eip) { return }
+    $gateway = $Resources | Where-Object Address -CEQ 'module.network.aws_instance.host["gateway"]'
+    $instance = Get-Cs2MatchingPlanChange $Plan $gateway
+    $allocation = Get-Cs2MatchingPlanChange $Plan $eip
+    $eni = $instance['primary_network_interface_id']
+    if (!$eni -or !$allocation['public_ip'] -or !$allocation['association_id'] -or
+        $allocation['instance'] -cne $gateway.Id -or $allocation['network_interface'] -cne $eni -or
+        $instance['public_ip'] -cne $allocation['public_ip']) {
+        Stop-Cs2Recovery 'ConfigurationMismatch' 'The refreshed plan does not preserve the Gateway public IP and its EIP association on the primary interface.'
+    }
+
+    foreach ($address in 'module.network.aws_subnet.host["gateway"]',
+        'module.network.aws_route.private["monitoring"]','module.network.aws_route.private["soar"]',
+        'module.network.aws_route.vpn["monitoring"]','module.network.aws_route.vpn["soar"]') {
+        $entries = @($Plan['resource_changes'] | Where-Object { $_['address'] -ceq $address -and !$_['deposed'] })
+        if ($entries.Count -ne 1 -or !$entries[0]['change']['before']['id']) {
+            Stop-Cs2Recovery 'StateMismatch' "Missing existing network entry: $address."
+        }
+        $expected = Get-Cs2MatchingPlanChange $Plan @{ Address = $address; Id = $entries[0]['change']['before']['id'] }
+        if ($address -clike '*.aws_subnet.*') {
+            if ($expected['id'] -cne $instance['subnet_id'] -or $expected['map_public_ip_on_launch'] -ne $false) {
+                Stop-Cs2Recovery 'ConfigurationMismatch' 'The Gateway subnet must disable automatic public IP assignment.'
+            }
+        } elseif ($expected['network_interface_id'] -cne $eni) {
+            Stop-Cs2Recovery 'ConfigurationMismatch' "$address does not use the preserved Gateway interface."
+        }
+    }
+}
+
 function Repair-Cs2State(
     [string]$State, [string]$RunDir, [string]$Region, [string[]]$Tf, [string[]]$InitArgs,
     [string[]]$PlanArgs, [string]$BackendArg
@@ -252,6 +284,7 @@ function Repair-Cs2State(
             Write-Warning $blocked[-1]
         }
     }
+    if (!$blocked) { Assert-Cs2GatewayTopology $comparison $resources }
     if ($verified) {
         if ((Get-FileHash -LiteralPath $State).Hash -cne $originalHash) {
             Stop-Cs2Recovery 'StateMismatch' 'Production state changed during recovery verification.'
@@ -270,6 +303,7 @@ function Repair-Cs2State(
 function Assert-Cs2RecoveryPlan($Plan, $Recovery, [string]$Region) {
     if ($Recovery.Blocked) { throw "Recovery stopped before Apply.`n$($Recovery.Blocked -join "`n")" }
     foreach ($resource in $Recovery.Resources) { $null = Get-Cs2MatchingPlanChange $Plan $resource }
+    Assert-Cs2GatewayTopology $Plan $Recovery.Resources
     $destructive = @($Plan['resource_changes'] | Where-Object { $_['change']['actions'] -ccontains 'delete' })
     if (!$destructive) { return $false }
     $old = $destructive[0]

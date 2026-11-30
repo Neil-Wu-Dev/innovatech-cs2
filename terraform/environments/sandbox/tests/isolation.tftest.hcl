@@ -39,3 +39,58 @@ run "reject_open_admin" {
   }
   expect_failures = [var.admin_ipv4_cidr]
 }
+
+run "gateway_eip_keeps_the_existing_interface" {
+  command = plan
+
+  module {
+    source = "../../modules/network"
+  }
+
+  variables {
+    az          = "eu-central-1a"
+    admin_cidr  = "192.0.2.10/32"
+    vpn_sources = ["192.0.2.11/32"]
+    ssh_key     = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC343hc2MW3diweVHM2xJF1RHE9sbvZCrUf4vqXLpXd1 cs2-test"
+  }
+
+  override_resource {
+    target          = aws_instance.host["gateway"]
+    override_during = plan
+    values = {
+      id                           = "i-00000000000000001"
+      associate_public_ip_address  = true
+      primary_network_interface_id = "eni-00000000000000001"
+    }
+  }
+
+  override_resource {
+    target          = aws_eip.gateway
+    override_during = plan
+    values = {
+      public_ip = "192.0.2.20"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_instance.host["gateway"].associate_public_ip_address &&
+      !aws_subnet.host["gateway"].map_public_ip_on_launch &&
+      !aws_instance.host["monitoring"].associate_public_ip_address &&
+      !aws_instance.host["soar"].associate_public_ip_address
+    )
+    error_message = "The Gateway must accept the observed EIP without enabling public IP assignment at launch."
+  }
+
+  assert {
+    condition = (
+      aws_eip.gateway.instance == "i-00000000000000001" &&
+      output.gateway_public_ip == "192.0.2.20" &&
+      alltrue([for host in ["monitoring", "soar"] :
+        aws_route.private[host].network_interface_id == "eni-00000000000000001" &&
+        aws_route.vpn[host].network_interface_id == "eni-00000000000000001"
+      ])
+    )
+    error_message = "The EIP and the four NAT and VPN routes must continue to use the Gateway and its existing interface."
+  }
+}

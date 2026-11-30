@@ -200,7 +200,9 @@ try {
         })
         if ($changes) { throw "Recovery Apply completed, but a second full plan still changes: $($changes['address'] -join ', ')." }
         $postApplyState = Get-Content -Raw -LiteralPath $state | ConvertFrom-Json -AsHashtable
-        foreach ($resource in @(Get-Cs2RecoveryResources $postApplyState)) {
+        $postApplyResources = @(Get-Cs2RecoveryResources $postApplyState)
+        Assert-Cs2GatewayTopology $repeat $postApplyResources
+        foreach ($resource in $postApplyResources) {
             $expected = Get-Cs2MatchingPlanChange $repeat $resource
             Assert-Cs2ResourceHealthy $resource $expected $region
         }

@@ -141,13 +141,15 @@ resource "aws_key_pair" "this" {
   key_name   = "${local.prefix}-ssh"
   public_key = var.ssh_key
 }
+# The subnet disables launch-time public IPs. The provider reports a Gateway EIP
+# as a public IP on refresh, so let it compute associate_public_ip_address for the Gateway.
 resource "aws_instance" "host" {
   for_each                    = local.hosts
   ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = each.value.size
   subnet_id                   = aws_subnet.host[each.key].id
   private_ip                  = each.value.ip
-  associate_public_ip_address = false
+  associate_public_ip_address = each.key == "gateway" ? null : false
   source_dest_check           = each.key != "gateway"
   vpc_security_group_ids      = [aws_security_group.host[each.key].id]
   key_name                    = aws_key_pair.this.key_name

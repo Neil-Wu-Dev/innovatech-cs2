@@ -368,14 +368,67 @@ $fixture.inline = $deployPolicy
 Assert-Cs2ResourceHealthy $resource $expected $region
 $fixture.eip = @{
     AllocationId = 'eipalloc-00000000000000001'; AssociationId = 'eipassoc-00000000000000001'
-    InstanceId = $fixture.instance.InstanceId; PublicIp = '192.0.2.10'
+    InstanceId = $fixture.instance.InstanceId; PublicIp = '192.0.2.10'; NetworkInterfaceId = 'eni-00000000000000001'
     Tags = @(@{ Key = 'Project'; Value = 'innovatech-cs2' })
 }
 $eip = @{ Type = 'aws_eip'; Id = $fixture.eip.AllocationId }
-$expectedEip = @{ instance = $fixture.eip.InstanceId; public_ip = $fixture.eip.PublicIp; association_id = $fixture.eip.AssociationId }
+$expectedEip = @{
+    instance = $fixture.eip.InstanceId; public_ip = $fixture.eip.PublicIp
+    association_id = $fixture.eip.AssociationId; network_interface = $fixture.eip.NetworkInterfaceId
+}
 Assert-Cs2ResourceHealthy $eip $expectedEip $region
+$fixture.eip.NetworkInterfaceId = 'eni-00000000000000002'
+Assert-Rejected { Assert-Cs2ResourceHealthy $eip $expectedEip $region } '*not attached to the expected instance and interface*'
+$fixture.eip.NetworkInterfaceId = $expectedEip.network_interface
 $fixture.eip.InstanceId = 'i-00000000000000002'
 Assert-Rejected { Assert-Cs2ResourceHealthy $eip $expectedEip $region } '*not attached to the expected instance*'
+
+$gatewayAddress = 'module.network.aws_instance.host["gateway"]'
+$eipAddress = 'module.network.aws_eip.gateway'
+$subnetAddress = 'module.network.aws_subnet.host["gateway"]'
+$topology = [ordered]@{
+    $gatewayAddress = @{
+        id = $expectedEip.instance; primary_network_interface_id = $expectedEip.network_interface; subnet_id = 'subnet-test'
+        public_ip = $expectedEip.public_ip; associate_public_ip_address = $true
+    }
+    $eipAddress = $expectedEip + @{ id = $eip.Id }
+    $subnetAddress = @{ id = 'subnet-test'; map_public_ip_on_launch = $false }
+}
+foreach ($hostName in 'monitoring','soar') {
+    foreach ($route in 'private','vpn') {
+        $routeAddress = 'module.network.aws_route.{0}["{1}"]' -f $route,$hostName
+        $topology[$routeAddress] = @{ id = "$route-$hostName"; network_interface_id = $expectedEip.network_interface }
+    }
+}
+$topologyPlan = @{ complete = $true; resource_changes = @(foreach ($address in $topology.Keys) {
+    @{ address = $address; mode = 'managed'; provider_name = $provider
+       change = @{ actions = @('no-op'); before = $topology[$address]; after = $topology[$address].Clone() } }
+}) }
+$networkResources = @(
+    @{ Address = $gatewayAddress; Id = $expectedEip.instance }
+    @{ Address = $eipAddress; Id = $eip.Id }
+)
+Assert-Cs2GatewayTopology $topologyPlan $networkResources
+$gatewayChange = $topologyPlan.resource_changes[0].change
+$gatewayChange.actions = @('delete','create')
+$gatewayChange.replace_paths = ,@('associate_public_ip_address')
+Assert-Rejected { Assert-Cs2GatewayTopology $topologyPlan $networkResources } '*Replacement paths: associate_public_ip_address*'
+$gatewayChange.actions = @('no-op')
+$eipChange = $topologyPlan.resource_changes[1].change
+$eipChange.actions = @('update')
+Assert-Rejected { Assert-Cs2GatewayTopology $topologyPlan $networkResources } '*Actions: update*'
+$eipChange.actions = @('no-op')
+$eipChange.after.network_interface = 'eni-00000000000000002'
+Assert-Rejected { Assert-Cs2GatewayTopology $topologyPlan $networkResources } '*does not preserve the Gateway public IP*'
+$eipChange.after.network_interface = $expectedEip.network_interface
+foreach ($routeChange in $topologyPlan.resource_changes | Where-Object address -CLike '*aws_route.*') {
+    $routeChange.change.actions = @('update')
+    Assert-Rejected { Assert-Cs2GatewayTopology $topologyPlan $networkResources } '*Actions: update*'
+    $routeChange.change.actions = @('no-op')
+}
+$topologyPlan.resource_changes[2].change.after.map_public_ip_on_launch = $true
+Assert-Rejected { Assert-Cs2GatewayTopology $topologyPlan $networkResources } '*disable automatic public IP assignment*'
+
 $expectedWaf = @{ web_acl_arn = $webAcl.Replace('*','00000000-0000-0000-0000-000000000001'); resource_arn = $stage }
 $association = @{ Type = 'aws_wafv2_web_acl_association'; Id = "$($expectedWaf.web_acl_arn),$stage" }
 $fixture.associatedAcl = $expectedWaf.web_acl_arn
