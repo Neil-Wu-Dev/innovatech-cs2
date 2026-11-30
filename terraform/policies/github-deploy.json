@@ -1,42 +1,510 @@
 {
   "Version": "2012-10-17",
   "Statement": [
-    {"Effect":"Deny","Action":["ec2:*","logs:*"],"Resource":"*","Condition":{"StringNotEquals":{"aws:RequestedRegion":"eu-west-1"}}},
-    {"Effect":"Deny","Action":"iam:*","NotResource":["arn:aws:iam::228755392058:role/innovatech-cs2-event-processor","arn:aws:iam::228755392058:role/innovatech-cs2-block-ip","arn:aws:iam::228755392058:role/innovatech-cs2-unblock-ip","arn:aws:iam::228755392058:role/innovatech-cs2-scheduler"]},
-    {"Effect":"Deny","Action":["iam:DeleteRole","iam:DeleteRolePolicy","iam:DeleteRolePermissionsBoundary","iam:UpdateAssumeRolePolicy","iam:AttachRolePolicy","iam:DetachRolePolicy","iam:UntagRole"],"Resource":"*"},
-    {"Effect":"Deny","Action":["iam:CreateRole","iam:PutRolePermissionsBoundary","iam:PutRolePolicy"],"Resource":"*","Condition":{"StringNotEquals":{"iam:PermissionsBoundary":"arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary"}}},
-    {"Effect":"Allow","Action":["iam:CreateRole","iam:PutRolePermissionsBoundary","iam:PutRolePolicy"],"Resource":"*","Condition":{"StringEquals":{"iam:PermissionsBoundary":"arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary"}}},
-    {"Effect":"Allow","Action":["iam:GetRole","iam:GetRolePolicy","iam:ListRolePolicies","iam:ListAttachedRolePolicies","iam:ListRoleTags"],"Resource":"*"},
-    {"Effect":"Allow","Action":"iam:TagRole","Resource":"*","Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":"iam:PassRole","Resource":["arn:aws:iam::228755392058:role/innovatech-cs2-event-processor","arn:aws:iam::228755392058:role/innovatech-cs2-block-ip","arn:aws:iam::228755392058:role/innovatech-cs2-unblock-ip"],"Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}},
-    {"Effect":"Allow","Action":"iam:PassRole","Resource":"arn:aws:iam::228755392058:role/innovatech-cs2-scheduler","Condition":{"StringEquals":{"iam:PassedToService":"scheduler.amazonaws.com"}}},
-    {"Effect":"Allow","Action":"ssm:GetParameter","Resource":"arn:aws:ssm:eu-west-1::parameter/aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id"},
-    {"Effect":"Allow","Action":["ec2:DescribeAddresses","ec2:DescribeImages","ec2:DescribeInstanceAttribute","ec2:DescribeInstances","ec2:DescribeInternetGateways","ec2:DescribeKeyPairs","ec2:DescribeNetworkInterfaces","ec2:DescribeRouteTables","ec2:DescribeSecurityGroupRules","ec2:DescribeSecurityGroups","ec2:DescribeSubnets","ec2:DescribeTags","ec2:DescribeVolumes","ec2:DescribeVpcAttribute","ec2:DescribeVpcs","logs:DescribeLogGroups","logs:DescribeResourcePolicies"],"Resource":"*"},
-    {"Effect":"Allow","Action":["ec2:CreateVpc","ec2:CreateInternetGateway","ec2:AllocateAddress","ec2:ImportKeyPair"],"Resource":["arn:aws:ec2:eu-west-1:228755392058:vpc/*","arn:aws:ec2:eu-west-1:228755392058:internet-gateway/*","arn:aws:ec2:eu-west-1:228755392058:elastic-ip/*","arn:aws:ec2:eu-west-1:228755392058:key-pair/innovatech-cs2-ssh"],"Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":["ec2:CreateSubnet","ec2:CreateRouteTable","ec2:CreateSecurityGroup"],"Resource":["arn:aws:ec2:eu-west-1:228755392058:subnet/*","arn:aws:ec2:eu-west-1:228755392058:route-table/*","arn:aws:ec2:eu-west-1:228755392058:security-group/*"],"Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":["ec2:CreateSubnet","ec2:CreateRouteTable","ec2:CreateSecurityGroup"],"Resource":"arn:aws:ec2:eu-west-1:228755392058:vpc/*","Condition":{"StringEquals":{"aws:ResourceTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"arn:aws:ec2:eu-west-1:228755392058:*","Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2","ec2:CreateAction":["CreateVpc","CreateInternetGateway","AllocateAddress","ImportKeyPair","CreateSubnet","CreateRouteTable","CreateSecurityGroup","RunInstances","AuthorizeSecurityGroupIngress","AuthorizeSecurityGroupEgress"]}}},
-    {"Effect":"Allow","Action":["ec2:AttachInternetGateway","ec2:AssociateRouteTable","ec2:CreateRoute","ec2:AuthorizeSecurityGroupIngress","ec2:AuthorizeSecurityGroupEgress","ec2:RevokeSecurityGroupEgress","ec2:ModifyVpcAttribute","ec2:ModifyInstanceAttribute","ec2:GetConsoleOutput","ec2:AssociateAddress"],"Resource":"arn:aws:ec2:eu-west-1:228755392058:*","Condition":{"StringEquals":{"aws:ResourceTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":["ec2:AuthorizeSecurityGroupIngress","ec2:AuthorizeSecurityGroupEgress"],"Resource":"arn:aws:ec2:eu-west-1:228755392058:security-group-rule/*","Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:eu-west-1:228755392058:instance/*","Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2","ec2:InstanceType":["t3.small","t3.large","t3.xlarge"],"ec2:MetadataHttpTokens":"required"}}},
-    {"Effect":"Allow","Action":"ec2:RunInstances","Resource":["arn:aws:ec2:eu-west-1:228755392058:subnet/*","arn:aws:ec2:eu-west-1:228755392058:security-group/*","arn:aws:ec2:eu-west-1:228755392058:key-pair/innovatech-cs2-ssh"],"Condition":{"StringEquals":{"aws:ResourceTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:eu-west-1::image/*","Condition":{"StringEquals":{"ec2:Owner":"099720109477"}}},
-    {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:eu-west-1:228755392058:volume/*","Condition":{"Bool":{"ec2:Encrypted":"true"}}},
-    {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:eu-west-1:228755392058:network-interface/*","Condition":{"BoolIfExists":{"ec2:AssociatePublicIpAddress":"false"},"Null":{"ec2:NetworkInterfaceID":"true"}}},
-    {"Effect":"Allow","Action":"apigateway:POST","Resource":"arn:aws:apigateway:eu-west-1::/restapis","Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2","apigateway:Request/ApiName":"innovatech-cs2-mock"}}},
-    {"Effect":"Allow","Action":"apigateway:GET","Resource":["arn:aws:apigateway:eu-west-1::/restapis/*","arn:aws:apigateway:eu-west-1::/tags/*"]},
-    {"Effect":"Allow","Action":["apigateway:POST","apigateway:PUT","apigateway:PATCH","apigateway:SetWebACL"],"Resource":["arn:aws:apigateway:eu-west-1::/restapis/*/deployments","arn:aws:apigateway:eu-west-1::/restapis/*/stages","arn:aws:apigateway:eu-west-1::/restapis/*/resources/*/methods/GET*","arn:aws:apigateway:eu-west-1::/restapis/*/stages/cs2"],"Condition":{"StringEquals":{"aws:ResourceTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":["wafv2:CreateIPSet","wafv2:CreateWebACL"],"Resource":["arn:aws:wafv2:eu-west-1:228755392058:regional/webacl/innovatech-cs2-mock/*","arn:aws:wafv2:eu-west-1:228755392058:regional/ipset/innovatech-cs2-blocked-ipv4/*"],"Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":["wafv2:GetIPSet","wafv2:UpdateIPSet","wafv2:GetWebACL","wafv2:UpdateWebACL","wafv2:AssociateWebACL","wafv2:GetWebACLForResource","wafv2:GetLoggingConfiguration","wafv2:PutLoggingConfiguration","wafv2:ListTagsForResource"],"Resource":["arn:aws:wafv2:eu-west-1:228755392058:regional/webacl/innovatech-cs2-mock/*","arn:aws:wafv2:eu-west-1:228755392058:regional/ipset/innovatech-cs2-blocked-ipv4/*"]},
-    {"Effect":"Allow","Action":["logs:CreateLogGroup","logs:TagResource"],"Resource":["arn:aws:logs:eu-west-1:228755392058:log-group:/aws/lambda/innovatech-cs2-*","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2"],"Condition":{"StringEquals":{"aws:RequestTag/Project":"innovatech-cs2"}}},
-    {"Effect":"Allow","Action":["logs:PutRetentionPolicy","logs:ListTagsForResource"],"Resource":["arn:aws:logs:eu-west-1:228755392058:log-group:/aws/lambda/innovatech-cs2-*","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"]},
-    {"Effect":"Allow","Action":["logs:DescribeSubscriptionFilters","logs:PutSubscriptionFilter"],"Resource":"arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"},
-    {"Effect":"Allow","Action":"logs:CreateLogDelivery","Resource":"*","Condition":{"ForAnyValue:StringEquals":{"aws:CalledVia":"wafv2.amazonaws.com"}}},
-    {"Effect":"Allow","Action":"logs:PutResourcePolicy","Resource":["arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"],"Condition":{"ForAnyValue:StringEquals":{"aws:CalledVia":"wafv2.amazonaws.com"}}},
-    {"Effect":"Allow","Action":["lambda:CreateFunction","lambda:GetFunction","lambda:GetFunctionConfiguration","lambda:GetFunctionConcurrency","lambda:PutFunctionConcurrency","lambda:ListTags","lambda:UpdateFunctionCode","lambda:UpdateFunctionConfiguration","lambda:GetFunctionEventInvokeConfig","lambda:PutFunctionEventInvokeConfig","lambda:UpdateFunctionEventInvokeConfig","lambda:GetPolicy","lambda:GetFunctionCodeSigningConfig","lambda:TagResource"],"Resource":"arn:aws:lambda:eu-west-1:228755392058:function:innovatech-cs2-*"},
-    {"Effect":"Allow","Action":"lambda:AddPermission","Resource":"arn:aws:lambda:eu-west-1:228755392058:function:innovatech-cs2-*","Condition":{"StringEquals":{"lambda:Principal":["logs.amazonaws.com","events.amazonaws.com"]}}},
-    {"Effect":"Allow","Action":["events:CreateEventBus","events:DescribeEventBus","events:ListTagsForResource","events:PutRule","events:DescribeRule","events:PutTargets","events:ListTargetsByRule","events:TagResource"],"Resource":["arn:aws:events:eu-west-1:228755392058:event-bus/innovatech-cs2-security","arn:aws:events:eu-west-1:228755392058:rule/innovatech-cs2-security/innovatech-cs2-sqli"]},
-    {"Effect":"Allow","Action":["scheduler:CreateScheduleGroup","scheduler:GetScheduleGroup","scheduler:ListTagsForResource","scheduler:TagResource"],"Resource":"arn:aws:scheduler:eu-west-1:228755392058:schedule-group/innovatech-cs2-a1"},
-    {"Effect":"Allow","Action":["scheduler:CreateSchedule","scheduler:UpdateSchedule","scheduler:GetSchedule"],"Resource":"arn:aws:scheduler:eu-west-1:228755392058:schedule/innovatech-cs2-a1/innovatech-cs2-reconcile"}
+    {
+      "Effect": "Deny",
+      "Action": [
+        "ec2:*",
+        "logs:*"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": "eu-west-1"
+        }
+      }
+    },
+    {
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "NotResource": [
+        "arn:aws:iam::228755392058:role/innovatech-cs2-event-processor",
+        "arn:aws:iam::228755392058:role/innovatech-cs2-block-ip",
+        "arn:aws:iam::228755392058:role/innovatech-cs2-unblock-ip",
+        "arn:aws:iam::228755392058:role/innovatech-cs2-scheduler"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:UntagRole"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iam:TagRole",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::228755392058:role/innovatech-cs2-event-processor",
+        "arn:aws:iam::228755392058:role/innovatech-cs2-block-ip",
+        "arn:aws:iam::228755392058:role/innovatech-cs2-unblock-ip"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "lambda.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::228755392058:role/innovatech-cs2-scheduler",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "scheduler.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:eu-west-1::parameter/aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeAddresses",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstanceAttribute",
+        "ec2:DescribeInstances",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeKeyPairs",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeTags",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeVpcs",
+        "logs:DescribeLogGroups",
+        "logs:DescribeResourcePolicies",
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRoleTags",
+        "ec2:DescribeInstanceCreditSpecifications"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVpc",
+        "ec2:CreateInternetGateway",
+        "ec2:AllocateAddress",
+        "ec2:ImportKeyPair"
+      ],
+      "Resource": [
+        "arn:aws:ec2:eu-west-1:228755392058:vpc/*",
+        "arn:aws:ec2:eu-west-1:228755392058:internet-gateway/*",
+        "arn:aws:ec2:eu-west-1:228755392058:elastic-ip/*",
+        "arn:aws:ec2:eu-west-1:228755392058:key-pair/innovatech-cs2-ssh"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSubnet",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": [
+        "arn:aws:ec2:eu-west-1:228755392058:subnet/*",
+        "arn:aws:ec2:eu-west-1:228755392058:route-table/*",
+        "arn:aws:ec2:eu-west-1:228755392058:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSubnet",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:vpc/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2",
+          "ec2:CreateAction": [
+            "CreateVpc",
+            "CreateInternetGateway",
+            "AllocateAddress",
+            "ImportKeyPair",
+            "CreateSubnet",
+            "CreateRouteTable",
+            "CreateSecurityGroup",
+            "RunInstances",
+            "AuthorizeSecurityGroupIngress",
+            "AuthorizeSecurityGroupEgress"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AttachInternetGateway",
+        "ec2:AssociateRouteTable",
+        "ec2:CreateRoute",
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:ModifyVpcAttribute",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:GetConsoleOutput",
+        "ec2:AssociateAddress"
+      ],
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:AuthorizeSecurityGroupEgress"
+      ],
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:security-group-rule/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2",
+          "ec2:InstanceType": [
+            "t3.small",
+            "t3.large",
+            "t3.xlarge"
+          ],
+          "ec2:MetadataHttpTokens": "required"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:eu-west-1:228755392058:subnet/*",
+        "arn:aws:ec2:eu-west-1:228755392058:security-group/*",
+        "arn:aws:ec2:eu-west-1:228755392058:key-pair/innovatech-cs2-ssh"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-west-1::image/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:Owner": "099720109477"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:volume/*",
+      "Condition": {
+        "Bool": {
+          "ec2:Encrypted": "true"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:eu-west-1:228755392058:network-interface/*",
+      "Condition": {
+        "BoolIfExists": {
+          "ec2:AssociatePublicIpAddress": "false"
+        },
+        "Null": {
+          "ec2:NetworkInterfaceID": "true"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "apigateway:POST",
+      "Resource": "arn:aws:apigateway:eu-west-1::/restapis",
+      "Condition": {
+        "StringEquals": {
+          "apigateway:Request/ApiName": "innovatech-cs2-mock",
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "apigateway:GET",
+      "Resource": [
+        "arn:aws:apigateway:eu-west-1::/restapis/*",
+        "arn:aws:apigateway:eu-west-1::/tags/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:POST",
+        "apigateway:PUT",
+        "apigateway:PATCH",
+        "apigateway:SetWebACL"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:eu-west-1::/restapis/*/deployments",
+        "arn:aws:apigateway:eu-west-1::/restapis/*/stages",
+        "arn:aws:apigateway:eu-west-1::/restapis/*/resources/*/methods/GET*",
+        "arn:aws:apigateway:eu-west-1::/restapis/*/stages/cs2"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "wafv2:CreateIPSet",
+        "wafv2:CreateWebACL"
+      ],
+      "Resource": [
+        "arn:aws:wafv2:eu-west-1:228755392058:regional/webacl/innovatech-cs2-mock/*",
+        "arn:aws:wafv2:eu-west-1:228755392058:regional/ipset/innovatech-cs2-blocked-ipv4/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "wafv2:GetIPSet",
+        "wafv2:UpdateIPSet",
+        "wafv2:GetWebACL",
+        "wafv2:UpdateWebACL",
+        "wafv2:AssociateWebACL",
+        "wafv2:GetWebACLForResource",
+        "wafv2:GetLoggingConfiguration",
+        "wafv2:PutLoggingConfiguration",
+        "wafv2:ListTagsForResource"
+      ],
+      "Resource": [
+        "arn:aws:wafv2:eu-west-1:228755392058:regional/webacl/innovatech-cs2-mock/*",
+        "arn:aws:wafv2:eu-west-1:228755392058:regional/ipset/innovatech-cs2-blocked-ipv4/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:logs:eu-west-1:228755392058:log-group:/aws/lambda/innovatech-cs2-*",
+        "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*",
+        "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "innovatech-cs2"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "logs:PutRetentionPolicy",
+        "logs:ListTagsForResource"
+      ],
+      "Resource": [
+        "arn:aws:logs:eu-west-1:228755392058:log-group:/aws/lambda/innovatech-cs2-*",
+        "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2",
+        "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "logs:DescribeSubscriptionFilters",
+        "logs:PutSubscriptionFilter"
+      ],
+      "Resource": "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "logs:CreateLogDelivery",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "wafv2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "logs:PutResourcePolicy",
+      "Resource": [
+        "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2",
+        "arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "wafv2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:GetFunctionConcurrency",
+        "lambda:PutFunctionConcurrency",
+        "lambda:ListTags",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:GetFunctionEventInvokeConfig",
+        "lambda:PutFunctionEventInvokeConfig",
+        "lambda:UpdateFunctionEventInvokeConfig",
+        "lambda:GetPolicy",
+        "lambda:GetFunctionCodeSigningConfig",
+        "lambda:TagResource"
+      ],
+      "Resource": "arn:aws:lambda:eu-west-1:228755392058:function:innovatech-cs2-*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "lambda:AddPermission",
+      "Resource": "arn:aws:lambda:eu-west-1:228755392058:function:innovatech-cs2-*",
+      "Condition": {
+        "StringEquals": {
+          "lambda:Principal": [
+            "logs.amazonaws.com",
+            "events.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "events:CreateEventBus",
+        "events:DescribeEventBus",
+        "events:ListTagsForResource",
+        "events:PutRule",
+        "events:DescribeRule",
+        "events:PutTargets",
+        "events:ListTargetsByRule",
+        "events:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:events:eu-west-1:228755392058:event-bus/innovatech-cs2-security",
+        "arn:aws:events:eu-west-1:228755392058:rule/innovatech-cs2-security/innovatech-cs2-sqli"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateScheduleGroup",
+        "scheduler:GetScheduleGroup",
+        "scheduler:ListTagsForResource",
+        "scheduler:TagResource"
+      ],
+      "Resource": "arn:aws:scheduler:eu-west-1:228755392058:schedule-group/innovatech-cs2-a1"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:UpdateSchedule",
+        "scheduler:GetSchedule"
+      ],
+      "Resource": "arn:aws:scheduler:eu-west-1:228755392058:schedule/innovatech-cs2-a1/innovatech-cs2-reconcile"
+    }
   ]
 }
