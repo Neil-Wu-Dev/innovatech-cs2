@@ -141,8 +141,7 @@ try {
         "-var-file=$vars","-var=aws_account_id=$account","-var=aws_region=$region",
         "-var=ssh_public_key=$publicKey","-out=$plan")) | Out-Host
     $planJson = Invoke-Native 'terraform' ($tf + @('show','-json',$plan))
-    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n") `
-        -ConfirmApiDeploymentCleanup:($env:CS2_CONFIRM_API_DEPLOYMENT_CLEANUP -ceq 'true')
+    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n")
     if (!(Test-Path -LiteralPath $binding)) {
         @{ account=$account; region=$region } | ConvertTo-Json |
             Set-Content -LiteralPath $binding -Encoding ascii

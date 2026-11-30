@@ -44,22 +44,6 @@ foreach ($actions in @(@('delete'), @('create', 'delete'), @('delete', 'create')
     $change.actions = $actions
     Assert-Rejected { Invoke-Guard } '*Unexpected change*'
 }
-$change.actions = @('delete', 'create')
-$item.address = 'module.a1.aws_lambda_function.a1["block-ip"]'
-$item.action_reason = 'replace_because_tainted'
-Assert-Rejected {
-    & $guard -Account $account -Region $region -PlanJson (ConvertTo-Json $plan -Depth 16) -ConfirmApiDeploymentCleanup
-} '*Unexpected change*'
-$item.Remove('action_reason')
-$item.address = 'module.a1.aws_api_gateway_deployment.mock'
-$change.actions = @('create', 'delete')
-$change.before = @{ rest_api_id = 'fixture-api' }
-$change.after = @{ rest_api_id = 'fixture-api' }
-Assert-Rejected { Invoke-Guard } '*Unexpected change*'
-& $guard -Account $account -Region $region -PlanJson (ConvertTo-Json $plan -Depth 16) -ConfirmApiDeploymentCleanup
-$item.address = $address
-$change.before = $null
-$change.after = $owned
 $change.actions = @('update')
 $change.importing = @{ id = 'foreign-id' }
 Assert-Rejected { Invoke-Guard } '*Unexpected change*'

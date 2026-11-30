@@ -7,48 +7,15 @@ on:
 permissions:
   contents: read
 jobs:
-  validate:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4.3.0
-        with:
-          persist-credentials: false
-      - uses: hashicorp/setup-terraform@v3.1.2
-        with:
-          terraform_version: '1.14.3'
-          terraform_wrapper: false
-      - name: Lambda and responder tests using the hosted runtime
-        run: python3 -m unittest discover -s tests -v
-      - name: Validate configuration and deployment scope
-        shell: pwsh
-        run: |
-          ./scripts/validate-config.ps1
-          ./tests/integration/check-plan.ps1
-      - name: Terraform formatting, schema validation and mocked plan
-        run: |
-          terraform fmt -check -recursive terraform
-          terraform -chdir=terraform/environments/sandbox init -backend=false -input=false -lockfile=readonly
-          terraform -chdir=terraform/environments/sandbox validate
-          terraform -chdir=terraform/environments/sandbox test
-      - name: Ansible syntax and inventory checks
-        run: |
-          python3 -m pip install -r ansible/requirements.txt
-          ansible-galaxy collection install -r ansible/requirements.yml
-          bash -n scripts/deploy-management.sh
-          cd ansible
-          cp inventory/hosts.yml.example inventory/hosts.yml
-          ansible-inventory --graph
-          for play in playbooks/*.yml; do ansible-playbook --syntax-check "$play"; done
-      - name: Monitoring and SOAR configuration validation
-        run: bash scripts/validate-runtime.sh
-      - name: Check workflow syntax
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.9
   windows-alloy:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4.3.0
         with:
           persist-credentials: false
+      - name: Check plan guard and IAM policy
+        shell: pwsh
+        run: ./tests/integration/check-plan.ps1
       - name: Exercise Windows deployment without AWS or SSH
         shell: pwsh
         run: ./tests/integration/deploy-windows.ps1

@@ -6,10 +6,6 @@ on:
         description: Authorize a new CS2 state on this runner for the first deployment
         type: boolean
         default: false
-      confirm_api_deployment_cleanup:
-        description: Approve the existing narrowly scoped CS2 API deployment replacement or cleanup
-        type: boolean
-        default: false
 permissions:
   contents: read
 concurrency:
@@ -33,7 +29,6 @@ jobs:
       CS2_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       CS2_DEPLOY_ROOT: ${{ vars.CS2_DEPLOY_ROOT }}
       CS2_INIT_STATE: ${{ inputs.initialize_state }}
-      CS2_CONFIRM_API_DEPLOYMENT_CLEANUP: ${{ inputs.confirm_api_deployment_cleanup }}
       AWS_EC2_METADATA_DISABLED: 'true'
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
       AWS_PAGER: ''
