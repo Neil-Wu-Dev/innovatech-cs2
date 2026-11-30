@@ -189,6 +189,18 @@ try {
     if ($health.service -cne 'innovatech-cs2' -or $health.status -cne 'ok') {
         throw 'CS2 test API did not return the expected health response.'
     }
+    if ($recover) {
+        $repeatPlan = Join-Path $runDir 'after-recovery.tfplan'
+        Invoke-Native 'terraform' ($planArgs + "-out=$repeatPlan") | Out-Host
+        $repeatJson = (Invoke-Native 'terraform' ($tf + @('show','-json',$repeatPlan))) -join "`n"
+        & $guard -Account $account -Region $region -PlanJson $repeatJson
+        $repeat = $repeatJson | ConvertFrom-Json -AsHashtable
+        $changes = @($repeat['resource_changes'] | Where-Object {
+            $_['mode'] -ceq 'managed' -and ($_['change']['actions'].Count -ne 1 -or $_['change']['actions'][0] -cne 'no-op')
+        })
+        if ($changes) { throw "Recovery Apply completed, but a second full plan still changes: $($changes['address'] -join ', ')." }
+        Write-Host 'The second full Terraform plan has no managed resource changes.'
+    }
     Write-Host 'CS2 AWS infrastructure Apply and Mock API verification PASSED.'
     Write-Host 'On-premises Ansible/monitoring/Shuffle rollout is not part of this infrastructure-only workflow.'
 } finally {

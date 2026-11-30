@@ -1,0 +1,122 @@
+#Requires -Version 7.3
+[CmdletBinding()]
+param(
+    [ValidateSet('Managed','Inline')][string]$Mode = 'Managed',
+    [string]$InlinePolicyName,
+    [switch]$Apply,
+    [switch]$PrintPolicy
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$account = '228755392058'
+$region = 'eu-west-1'
+$role = 'innovatech-cs2-github-deploy'
+$managedName = "$role-read"
+$managedArn = "arn:aws:iam::${account}:policy/$managedName"
+$policyDir = Join-Path $PSScriptRoot '../terraform/policies'
+$read = Get-Content -Raw -LiteralPath (Join-Path $policyDir 'github-deploy-read.json') | ConvertFrom-Json -AsHashtable
+$write = Get-Content -Raw -LiteralPath (Join-Path $policyDir 'github-deploy.json') | ConvertFrom-Json -AsHashtable
+
+function ConvertTo-Cs2PolicyJson($Policy) { ConvertTo-Json -InputObject $Policy -Compress -Depth 40 }
+
+function Merge-Cs2InlinePolicy {
+    $iamFence = @($write.Statement | Where-Object { $_.Action -ceq 'iam:*' -and $_.Effect -ceq 'Deny' -and !$_['Condition'] })
+    $regionFence = @($write.Statement | Where-Object {
+        $_.Effect -ceq 'Deny' -and $_['Resource'] -ceq '*' -and $_.Action -ccontains 'ec2:*' -and $_.Action -ccontains 'logs:*' -and
+        (ConvertTo-Cs2PolicyJson $_['Condition']) -ceq '{"StringNotEquals":{"aws:RequestedRegion":"eu-west-1"}}'
+    })
+    $merged = [ordered]@{}
+    foreach ($rule in @($write.Statement) + @($read.Statement)) {
+        if ($rule.Effect -ceq 'Deny') { $rule; continue }
+        $actions = @($rule.Action)
+        $scope = [ordered]@{ Effect = $rule.Effect; Resource = $rule.Resource }
+        if ($rule['Condition']) { $scope.Condition = $rule['Condition'] }
+        if ($iamFence.Count -eq 1 -and $actions -ccontains 'iam:GetRole' -and
+            !($actions | Where-Object { $_ -cnotmatch '^iam:(Get|List)' }) -and
+            !(Compare-Object @($rule.Resource) @($iamFence[0].NotResource) -CaseSensitive)) {
+            # The explicit IAM deny restricts these reads to the same execution roles.
+            $scope.Resource = '*'
+        }
+        if ($regionFence.Count -eq 1 -and $rule.Resource -ceq '*' -and
+            (ConvertTo-Cs2PolicyJson $rule['Condition']) -ceq '{"StringEquals":{"aws:RequestedRegion":"eu-west-1"}}' -and
+            !($actions | Where-Object { $_ -cnotmatch '^(ec2|logs):' })) {
+            # The unconditional cross-region deny applies to every action in this grant.
+            $scope.Remove('Condition')
+        }
+        $key = ConvertTo-Cs2PolicyJson $scope
+        if ($merged.Contains($key)) { $merged[$key].Action = @($merged[$key].Action) + $actions }
+        else { $scope.Action = $rule.Action; $merged[$key] = $scope }
+    }
+    $merged.Values
+}
+
+$readJson = ConvertTo-Cs2PolicyJson $read
+$inlineJson = ConvertTo-Cs2PolicyJson $write
+$fallbackJson = ConvertTo-Cs2PolicyJson @{ Version = '2012-10-17'; Statement = @(Merge-Cs2InlinePolicy) }
+if ($readJson.Length -gt 6144 -or $inlineJson.Length -gt 10240 -or $fallbackJson.Length -gt 10240) {
+    throw "Policy capacity exceeded. Managed read: $($readJson.Length); inline write: $($inlineJson.Length); inline fallback: $($fallbackJson.Length)."
+}
+if ($Mode -ceq 'Inline') { $inlineJson = $fallbackJson }
+if ($PrintPolicy) {
+    if ($Apply) { throw 'Printing and applying require separate runs.' }
+    $inlineJson
+    return
+}
+Write-Host "Managed read: $($readJson.Length)/6144. Selected inline: $($inlineJson.Length)/10240. Inline fallback: $($fallbackJson.Length)/10240."
+if (!$Apply) { return }
+
+$env:AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = 'true'
+$env:AWS_EC2_METADATA_DISABLED = 'true'
+$PSNativeCommandUseErrorActionPreference = $false
+function Invoke-Cs2BootstrapAws([string[]]$Arguments, [switch]$AllowMissing) {
+    $response = & aws @Arguments --region $region --no-cli-pager --output json 2>&1
+    $raw = $response -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        if ($AllowMissing -and $raw -match '\(NoSuchEntity\)') { return }
+        throw "AWS $($Arguments[0]) $($Arguments[1]) failed: $raw"
+    }
+    if ($raw) { $raw | ConvertFrom-Json -AsHashtable }
+}
+
+$identity = Invoke-Cs2BootstrapAws @('sts','get-caller-identity')
+if ($identity.Account -cne $account -or $identity.Arn -cmatch '^arn:aws:(sts|iam)::228755392058:(assumed-role|role)/innovatech-cs2-(github-deploy|block-ip|event-processor|unblock-ip|scheduler)(/|$)') {
+    throw 'Use an independently authorized identity in the CS2 account.'
+}
+Write-Host "Bootstrap principal: $($identity.Arn)"
+$existing = Invoke-Cs2BootstrapAws @('iam','list-role-policies','--role-name',$role)
+if (!$InlinePolicyName) {
+    if ($existing.PolicyNames.Count -ne 1) { throw 'Pass the existing inline policy name when the role does not have exactly one.' }
+    $InlinePolicyName = $existing.PolicyNames[0]
+}
+if ($existing.PolicyNames -cnotcontains $InlinePolicyName) { throw 'The target inline policy must already exist.' }
+$otherSize = 0
+foreach ($name in $existing.PolicyNames) {
+    if ($name -ceq $InlinePolicyName) { continue }
+    $other = Invoke-Cs2BootstrapAws @('iam','get-role-policy','--role-name',$role,'--policy-name',$name)
+    $otherSize += (ConvertTo-Cs2PolicyJson $other.PolicyDocument).Length
+}
+if ($inlineJson.Length + $otherSize -gt 10240) { throw 'The role would exceed the aggregate IAM inline quota.' }
+
+$file = New-TemporaryFile
+try {
+    if ($Mode -ceq 'Managed') {
+        $policy = Invoke-Cs2BootstrapAws @('iam','get-policy','--policy-arn',$managedArn) -AllowMissing
+        if (!$policy) {
+            Set-Content -LiteralPath $file -Value $readJson -Encoding ascii
+            $null = Invoke-Cs2BootstrapAws @('iam','create-policy','--policy-name',$managedName,'--policy-document',"file://$($file.FullName)")
+        } else {
+            $version = Invoke-Cs2BootstrapAws @('iam','get-policy-version','--policy-arn',$managedArn,'--version-id',$policy.Policy.DefaultVersionId)
+            if ((ConvertTo-Cs2PolicyJson $version.PolicyVersion.Document) -cne $readJson) {
+                throw 'The existing managed policy differs from the checked-in read policy. Review it before replacing it.'
+            }
+        }
+        $null = Invoke-Cs2BootstrapAws @('iam','attach-role-policy','--role-name',$role,'--policy-arn',$managedArn)
+    }
+    Set-Content -LiteralPath $file -Value $inlineJson -Encoding ascii
+    $null = Invoke-Cs2BootstrapAws @('iam','put-role-policy','--role-name',$role,'--policy-name',$InlinePolicyName,
+        '--policy-document',"file://$($file.FullName)")
+    Write-Host "Updated $role in $Mode mode."
+} finally {
+    Remove-Item -LiteralPath $file
+}

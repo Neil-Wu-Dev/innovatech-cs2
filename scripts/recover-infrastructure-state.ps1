@@ -1,5 +1,54 @@
 function Get-Cs2RecoveryJson([string]$Tool, [string[]]$Arguments) {
-    (Invoke-Native $Tool $Arguments) -join "`n" | ConvertFrom-Json -AsHashtable
+    if ($Tool -cne 'aws') {
+        return (Invoke-Native $Tool $Arguments) -join "`n" | ConvertFrom-Json -AsHashtable
+    }
+    $output = & aws @Arguments 2>&1
+    if ($LASTEXITCODE -eq 0) { return ($output -join "`n") | ConvertFrom-Json -AsHashtable }
+    $operation = "$($Arguments[0]) $($Arguments[1])"
+    $message = $output -join "`n"
+    $code = [regex]::Match($message, 'An error occurred \(([\w.-]+)\)').Groups[1].Value
+    switch -Regex ($code) {
+        '^(UnauthorizedOperation|AccessDenied|AccessDeniedException|ForbiddenException|Client\.UnauthorizedOperation)$' {
+            Stop-Cs2Recovery 'AwsAccessDenied' "$operation was denied ($code)."
+        }
+        '^(InvalidInstanceID\.NotFound|ResourceNotFoundException|NotFoundException)$' {
+            Stop-Cs2Recovery 'ResourceMissing' "$operation could not find the resource ($code)."
+        }
+        '^(Throttl\w*|TooManyRequestsException|RequestLimitExceeded|ServiceUnavailable\w*|Internal\w*|RequestTimeout\w*)$' {
+            Stop-Cs2Recovery 'AwsTemporaryError' "$operation failed after SDK retries ($code)."
+        }
+    }
+    if ($message -match 'timed out|could not connect to the endpoint|connection reset') {
+        Stop-Cs2Recovery 'AwsTemporaryError' "$operation could not reach AWS."
+    }
+    Stop-Cs2Recovery 'AwsApiError' "$operation failed (exit $LASTEXITCODE, AWS code: $code)."
+}
+
+function Stop-Cs2Recovery([string]$Category, [string]$Message) {
+    $errorRecord = [InvalidOperationException]::new($Message)
+    $errorRecord.Data['RecoveryCategory'] = $Category
+    throw $errorRecord
+}
+
+function Get-Cs2RecoveryFailure($ErrorRecord) {
+    $category = $ErrorRecord.Exception.Data['RecoveryCategory']
+    if (!$category) { $category = 'VerificationError' }
+    "[$category] $($ErrorRecord.Exception.Message)"
+}
+
+function Invoke-Cs2ComparisonPlan([string[]]$Arguments) {
+    $output = & terraform @Arguments 2>&1
+    $exitCode = $LASTEXITCODE
+    $output | Out-Host
+    if ($exitCode -eq 0) { return }
+    $diagnostic = $output -join "`n"
+    if ($diagnostic -match 'api error (UnauthorizedOperation|AccessDenied\w*|ForbiddenException)') {
+        Stop-Cs2Recovery 'AwsAccessDenied' 'Terraform refresh was denied. See the provider diagnostic for the AWS API.'
+    }
+    if ($diagnostic -match 'api error (Throttl\w*|RequestLimitExceeded|ServiceUnavailable\w*|Internal\w*|RequestTimeout\w*)|context deadline exceeded') {
+        Stop-Cs2Recovery 'AwsTemporaryError' 'Terraform refresh failed after provider retries.'
+    }
+    Stop-Cs2Recovery 'TerraformPlanFailed' "The temporary-state Terraform plan exited with code $exitCode."
 }
 
 function Get-Cs2RecoveryResources([System.Collections.IDictionary]$Snapshot) {
@@ -13,11 +62,11 @@ function Get-Cs2RecoveryResources([System.Collections.IDictionary]$Snapshot) {
             $_['module'] -ceq $spec.Module -and $_['mode'] -ceq 'managed' -and
             $_['type'] -ceq $spec.Type -and $_['name'] -ceq $spec.Name
         })
-        if ($resources.Count -ne 1) { throw "Recovery requires exactly one state resource for $($spec.Type)." }
+        if ($resources.Count -ne 1) { Stop-Cs2Recovery 'StateMismatch' "Expected exactly one state resource for $($spec.Type)." }
         foreach ($key in $spec.Keys) {
             $address = '{0}.{1}.{2}["{3}"]' -f $spec.Module,$spec.Type,$spec.Name,$key
             $entries = @($resources[0]['instances'] | Where-Object { $_['index_key'] -ceq $key -and !$_['deposed'] })
-            if ($entries.Count -ne 1) { throw "Recovery requires exactly one active state instance for $address." }
+            if ($entries.Count -ne 1) { Stop-Cs2Recovery 'StateMismatch' "Expected exactly one active state instance for $address." }
             $instance = $entries[0]
             $attributes = $instance['attributes']
             $id = $attributes['id']
@@ -25,7 +74,7 @@ function Get-Cs2RecoveryResources([System.Collections.IDictionary]$Snapshot) {
             if ($attributes['tags_all']['Project'] -cne 'innovatech-cs2' -or
                 ($spec.Type -ceq 'aws_instance' -and $id -cnotmatch '^i-[a-f0-9]{17}$') -or
                 ($spec.Type -ceq 'aws_lambda_function' -and $id -cne $name)) {
-                throw "Recovery refused an unexpected state identity for $address."
+                Stop-Cs2Recovery 'StateMismatch' "Unexpected identity in state for $address."
             }
             @{ Address = $address; Id = $id; Type = $spec.Type; Tainted = $instance['status'] -ceq 'tainted' }
         }
@@ -37,15 +86,22 @@ function Get-Cs2MatchingPlanChange($Plan, $Resource) {
         throw 'The recovery plan is incomplete, errored, or includes action invocations.'
     }
     $entries = @($Plan['resource_changes'] | Where-Object { $_['address'] -ceq $Resource.Address -and !$_['deposed'] })
-    if ($entries.Count -ne 1) { throw 'Expected exactly one active entry in the full Terraform plan.' }
+    if ($entries.Count -ne 1) { Stop-Cs2Recovery 'StateMismatch' 'Expected exactly one active entry in the full Terraform plan.' }
     $entry = $entries[0]
     $change = $entry['change']
     if ($entry['mode'] -cne 'managed' -or $entry['provider_name'] -cne 'registry.terraform.io/hashicorp/aws' -or
-        $entry.Contains('previous_address') -or $change.Contains('importing') -or
-        $change['actions'].Count -ne 1 -or $change['actions'][0] -cne 'no-op' -or
-        $change['before']['id'] -cne $Resource.Id -or $change['after']['id'] -cne $Resource.Id) {
+        $entry.Contains('previous_address') -or $change.Contains('importing')) {
+        Stop-Cs2Recovery 'StateMismatch' 'The provider, mode, or state address changed.'
+    }
+    if ($change['actions'][0] -ceq 'create' -and !$change['before']) {
+        Stop-Cs2Recovery 'ResourceMissing' 'Terraform refresh did not find the existing resource.'
+    }
+    if ($change['before']['id'] -cne $Resource.Id) {
+        Stop-Cs2Recovery 'StateMismatch' 'The refreshed resource ID differs from the original state.'
+    }
+    if ($change['actions'].Count -ne 1 -or $change['actions'][0] -cne 'no-op' -or $change['after']['id'] -cne $Resource.Id) {
         $paths = $change['replace_paths'] | ForEach-Object { $_ -join '.' }
-        throw "Terraform does not match the existing resource. Actions: $($change['actions'] -join ', '). Replacement paths: $($paths -join ', ')."
+        Stop-Cs2Recovery 'ConfigurationMismatch' "Actions: $($change['actions'] -join ', '). Replacement paths: $($paths -join ', ')."
     }
     $change['after']
 }
@@ -57,27 +113,51 @@ function Assert-Cs2ResourceHealthy($Resource, $Expected, [string]$Region) {
             '--query','{Configuration:Configuration,Tags:Tags}','--output','json')
         $function = $live['Configuration']
         $arn = "arn:aws:lambda:${Region}:228755392058:function:$id"
-        if (!$function -or !$live['Tags'] -or $function['FunctionArn'] -cne $arn -or
-            $live['Tags']['Project'] -cne 'innovatech-cs2' -or
-            $function['State'] -cne 'Active' -or $function['LastUpdateStatus'] -cne 'Successful' -or
-            ($function['Environment'] -and $function['Environment']['Error']) -or
-            !$Expected['source_code_hash'] -or $function['CodeSha256'] -cne $Expected['source_code_hash']) {
-            throw 'Lambda identity, health, or deployed code hash could not be verified.'
+        if (!$function) { Stop-Cs2Recovery 'ResourceMissing' 'Lambda did not return a function.' }
+        if (!$live['Tags'] -or $function['FunctionArn'] -cne $arn -or $live['Tags']['Project'] -cne 'innovatech-cs2') {
+            Stop-Cs2Recovery 'StateMismatch' 'Lambda identity or project tag differs from state.'
+        }
+        if ($function['State'] -cne 'Active' -or $function['LastUpdateStatus'] -cne 'Successful' -or
+            ($function['Environment'] -and $function['Environment']['Error'])) {
+            Stop-Cs2Recovery 'ResourceUnhealthy' 'Lambda must be Active with a successful update and readable environment.'
+        }
+        if (!$Expected['source_code_hash'] -or $function['CodeSha256'] -cne $Expected['source_code_hash']) {
+            Stop-Cs2Recovery 'ConfigurationMismatch' 'The deployed Lambda code hash differs from Terraform.'
         }
     } else {
         $instance = Get-Cs2RecoveryJson 'aws' @('ec2','describe-instances','--instance-ids',$id,'--region',$Region,
             '--query','Reservations[0].Instances[0]','--output','json')
+        if (!$instance) { Stop-Cs2Recovery 'ResourceMissing' 'DescribeInstances returned no matching instance.' }
         $ownership = @($instance['Tags'] | Where-Object { $_['Key'] -ceq 'Project' -and $_['Value'] -ceq 'innovatech-cs2' })
-        if (!$instance -or $instance['InstanceId'] -cne $id -or
-            $instance['State']['Name'] -cne 'running' -or $ownership.Count -ne 1) {
-            throw 'The EC2 instance is missing, stopped, or has unexpected ownership.'
+        if ($instance['InstanceId'] -cne $id -or $ownership.Count -ne 1) {
+            Stop-Cs2Recovery 'StateMismatch' 'EC2 identity or project tag differs from state.'
         }
-        $status = Get-Cs2RecoveryJson 'aws' @('ec2','describe-instance-status','--instance-ids',$id,
-            '--include-all-instances','--region',$Region,'--query','InstanceStatuses[0]','--output','json')
-        if (!$status -or $status['InstanceId'] -cne $id -or $status['InstanceStatus']['Status'] -cne 'ok' -or
+        if ($instance['State']['Name'] -ceq 'terminated') {
+            Stop-Cs2Recovery 'ResourceMissing' 'The existing EC2 instance is terminated.'
+        }
+        if ($instance['State']['Name'] -cne 'running') {
+            Stop-Cs2Recovery 'ResourceUnhealthy' "EC2 is $($instance['State']['Name'])."
+        }
+        if ($instance['InstanceType'] -cne $Expected['instance_type'] -or
+            $instance['SubnetId'] -cne $Expected['subnet_id'] -or
+            $instance['PrivateIpAddress'] -cne $Expected['private_ip']) {
+            Stop-Cs2Recovery 'ConfigurationMismatch' 'EC2 instance type, subnet, or private IP differs from the refreshed plan.'
+        }
+        try {
+            $status = Get-Cs2RecoveryJson 'aws' @('ec2','describe-instance-status','--instance-ids',$id,
+                '--include-all-instances','--region',$Region,'--query','InstanceStatuses[0]','--output','json')
+        } catch {
+            if ($_.Exception.Data['RecoveryCategory'] -ceq 'AwsAccessDenied') {
+                Stop-Cs2Recovery 'AwsAccessDenied' 'EC2 is running and the refreshed plan matches. ec2:DescribeInstanceStatus is denied, so health is unconfirmed.'
+            }
+            throw
+        }
+        if (!$status) { Stop-Cs2Recovery 'AwsTemporaryError' 'EC2 has not returned instance status yet.' }
+        if ($status['InstanceId'] -cne $id) { Stop-Cs2Recovery 'StateMismatch' 'EC2 status returned a different instance ID.' }
+        if ($status['InstanceStatus']['Status'] -cne 'ok' -or
             $status['SystemStatus']['Status'] -cne 'ok' -or
             ($status['AttachedEbsStatus'] -and $status['AttachedEbsStatus']['Status'] -cne 'ok')) {
-            throw 'EC2 system, instance, or attached EBS status could not be verified.'
+            Stop-Cs2Recovery 'ResourceUnhealthy' 'EC2 system, instance, or attached EBS status is not ok.'
         }
     }
 }
@@ -101,8 +181,10 @@ function Repair-Cs2State(
         foreach ($resource in $tainted) {
             Invoke-Native 'terraform' ($Tf + @('untaint','-lock-timeout=2m',$resource.Address)) | Out-Null
         }
-        Invoke-Native 'terraform' ($PlanArgs + "-out=$candidatePlan") | Out-Host
+        Invoke-Cs2ComparisonPlan ($PlanArgs + "-out=$candidatePlan")
         $comparison = Get-Cs2RecoveryJson 'terraform' ($Tf + @('show','-json',$candidatePlan))
+    } catch {
+        throw "Recovery comparison failed. $(Get-Cs2RecoveryFailure $_)"
     } finally {
         Invoke-Native 'terraform' ($InitArgs + $BackendArg) | Out-Host
     }
@@ -116,13 +198,13 @@ function Repair-Cs2State(
             Write-Host "Recovery verified $($resource.Address)."
             if ($resource.Tainted) { $verified += $resource }
         } catch {
-            $blocked += $resource.Address
-            Write-Warning "Recovery could not verify $($resource.Address): $($_.Exception.Message)"
+            $blocked += "$($resource.Address) $(Get-Cs2RecoveryFailure $_)"
+            Write-Warning $blocked[-1]
         }
     }
     if ($verified) {
         if ((Get-FileHash -LiteralPath $State).Hash -cne $originalHash) {
-            throw 'Production state changed during recovery verification.'
+            Stop-Cs2Recovery 'StateMismatch' 'Production state changed during recovery verification.'
         }
         $backup = "$State.recovery-$([guid]::NewGuid().ToString('N')).bak"
         [IO.File]::Copy($State, $backup)
@@ -136,7 +218,7 @@ function Repair-Cs2State(
 }
 
 function Assert-Cs2RecoveryPlan($Plan, $Recovery, [string]$Region) {
-    if ($Recovery.Blocked) { throw "Recovery stopped before Apply. Unverified resources: $($Recovery.Blocked -join ', ')." }
+    if ($Recovery.Blocked) { throw "Recovery stopped before Apply.`n$($Recovery.Blocked -join "`n")" }
     foreach ($resource in $Recovery.Resources) { $null = Get-Cs2MatchingPlanChange $Plan $resource }
     $destructive = @($Plan['resource_changes'] | Where-Object { $_['change']['actions'] -ccontains 'delete' })
     if (!$destructive) { return $false }

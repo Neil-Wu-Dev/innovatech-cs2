@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect":"Allow","Action":"ssm:GetParameter","Resource":"arn:aws:ssm:eu-west-1::parameter/aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id"},
+    {"Effect":"Allow","Action":["iam:GetRole","iam:GetRolePolicy","iam:ListAttachedRolePolicies","iam:ListRolePolicies"],"Resource":["arn:aws:iam::228755392058:role/innovatech-cs2-event-processor","arn:aws:iam::228755392058:role/innovatech-cs2-block-ip","arn:aws:iam::228755392058:role/innovatech-cs2-unblock-ip","arn:aws:iam::228755392058:role/innovatech-cs2-scheduler"]},
+    {"Effect":"Allow","Action":["ec2:DescribeAddresses","ec2:DescribeImages","ec2:DescribeInstanceAttribute","ec2:DescribeInstanceCreditSpecifications","ec2:DescribeInstanceStatus","ec2:DescribeInstanceTypes","ec2:DescribeInstances","ec2:DescribeInternetGateways","ec2:DescribeKeyPairs","ec2:DescribeNetworkInterfaces","ec2:DescribeRouteTables","ec2:DescribeSecurityGroupRules","ec2:DescribeSecurityGroups","ec2:DescribeSubnets","ec2:DescribeTags","ec2:DescribeVolumes","ec2:DescribeVpcAttribute","ec2:DescribeVpcs","logs:DescribeLogGroups","logs:DescribeResourcePolicies"],"Resource":"*","Condition":{"StringEquals":{"aws:RequestedRegion":"eu-west-1"}}},
+    {"Effect":"Allow","Action":"ec2:GetConsoleOutput","Resource":"arn:aws:ec2:eu-west-1:228755392058:*","Condition":{"StringEquals":{"aws:ResourceTag/Project":"innovatech-cs2"}}},
+    {"Effect":"Allow","Action":"apigateway:GET","Resource":["arn:aws:apigateway:eu-west-1::/restapis/*","arn:aws:apigateway:eu-west-1::/tags/*"]},
+    {"Effect":"Allow","Action":["wafv2:GetIPSet","wafv2:GetWebACL","wafv2:GetWebACLForResource","wafv2:GetLoggingConfiguration","wafv2:ListTagsForResource"],"Resource":["arn:aws:wafv2:eu-west-1:228755392058:regional/webacl/innovatech-cs2-mock/*","arn:aws:wafv2:eu-west-1:228755392058:regional/ipset/innovatech-cs2-blocked-ipv4/*"]},
+    {"Effect":"Allow","Action":"logs:ListTagsForResource","Resource":["arn:aws:logs:eu-west-1:228755392058:log-group:/aws/lambda/innovatech-cs2-*","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2","arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"]},
+    {"Effect":"Allow","Action":"logs:DescribeSubscriptionFilters","Resource":"arn:aws:logs:eu-west-1:228755392058:log-group:aws-waf-logs-innovatech-cs2:*"},
+    {"Effect":"Allow","Action":["lambda:GetFunction","lambda:GetFunctionConfiguration","lambda:GetFunctionConcurrency","lambda:ListTags","lambda:GetFunctionEventInvokeConfig","lambda:GetPolicy","lambda:GetFunctionCodeSigningConfig"],"Resource":"arn:aws:lambda:eu-west-1:228755392058:function:innovatech-cs2-*"},
+    {"Effect":"Allow","Action":["events:DescribeEventBus","events:ListTagsForResource","events:DescribeRule","events:ListTargetsByRule"],"Resource":["arn:aws:events:eu-west-1:228755392058:event-bus/innovatech-cs2-security","arn:aws:events:eu-west-1:228755392058:rule/innovatech-cs2-security/innovatech-cs2-sqli"]},
+    {"Effect":"Allow","Action":["scheduler:GetScheduleGroup","scheduler:ListTagsForResource"],"Resource":"arn:aws:scheduler:eu-west-1:228755392058:schedule-group/innovatech-cs2-a1"},
+    {"Effect":"Allow","Action":"scheduler:GetSchedule","Resource":"arn:aws:scheduler:eu-west-1:228755392058:schedule/innovatech-cs2-a1/innovatech-cs2-reconcile"}
+  ]
+}
