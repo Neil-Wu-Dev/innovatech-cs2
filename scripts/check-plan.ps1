@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Account,
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Region,
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$PlanJson,
+    [Parameter(ParameterSetName = 'Plan')][switch]$AllowVerifiedOldApiCleanup,
     [Parameter(Mandatory, ParameterSetName = 'State')][string]$StatePath
 )
 
@@ -116,6 +117,7 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
     )
     $safeOldApiCleanup = (
         $CheckBoundary -and
+        $AllowVerifiedOldApiCleanup -and
         $address -ceq 'module.a1.aws_api_gateway_deployment.mock' -and
         $Item.Contains('deposed') -and
         $actual -is [array] -and

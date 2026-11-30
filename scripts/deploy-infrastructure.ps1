@@ -73,6 +73,7 @@ $vars = Join-Path $root 'sandbox.tfvars'
 $key = Join-Path $root 'cs2-ec2-admin'
 $publicKeyFile = "$key.pub"
 $tfDir = Join-Path $repo 'terraform/environments/sandbox'
+$recover = $env:CS2_RECOVER_TAINTED_STATE -ceq 'true'
 foreach ($path in @($state,$binding,$vars,$key,$publicKeyFile)) {
     if ((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "Symlinked deployment input refused: $path"
@@ -87,6 +88,12 @@ if (Test-Path -LiteralPath $binding) {
     $target = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
     if ($target.account -cne $account -or $target.region -cne $region) {
         throw 'Existing state directory belongs to a different account or region.'
+    }
+}
+if ($recover) {
+    if ($env:CS2_INIT_STATE -ceq 'true') { throw 'Recovery cannot initialize new state.' }
+    foreach ($path in @($state,$binding,$vars,$key,$publicKeyFile)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Recovery requires existing deployment input: $path" }
     }
 }
 if (!(Test-Path -LiteralPath $state) -and
@@ -133,20 +140,33 @@ try {
         & $guard -StatePath $state
     }
     $tf = @("-chdir=$tfDir")
-    Invoke-Native 'terraform' ($tf + @('init','-input=false','-reconfigure','-lockfile=readonly',
-        "-backend-config=path=$($state.Replace('\','/'))")) | Out-Host
+    $initArgs = $tf + @('init','-input=false','-reconfigure','-lockfile=readonly')
+    $backendArg = "-backend-config=path=$($state.Replace('\','/'))"
+    Invoke-Native 'terraform' ($initArgs + $backendArg) | Out-Host
     Invoke-Native 'terraform' ($tf + @('validate','-no-color')) | Out-Host
-    $plan = Join-Path $runDir 'checked.tfplan'
-    Invoke-Native 'terraform' ($tf + @('plan','-input=false','-no-color','-lock-timeout=2m',
+    $planArgs = $tf + @('plan','-input=false','-no-color','-lock-timeout=2m',
         "-var-file=$vars","-var=aws_account_id=$account","-var=aws_region=$region",
-        "-var=ssh_public_key=$publicKey","-out=$plan")) | Out-Host
+        "-var=ssh_public_key=$publicKey")
+    if ($recover) {
+        . (Join-Path $PSScriptRoot 'recover-infrastructure-state.ps1')
+        $recovery = Repair-Cs2State $state $runDir $region $tf $initArgs $planArgs $backendArg
+        & $guard -StatePath $state
+    }
+    $plan = Join-Path $runDir 'checked.tfplan'
+    Invoke-Native 'terraform' ($planArgs + "-out=$plan") | Out-Host
     $planJson = Invoke-Native 'terraform' ($tf + @('show','-json',$plan))
-    & $guard -Account $account -Region $region -PlanJson ($planJson -join "`n")
+    $planJson = $planJson -join "`n"
+    $allowCleanup = $false
+    if ($recover) {
+        $allowCleanup = Assert-Cs2RecoveryPlan ($planJson | ConvertFrom-Json -AsHashtable) $recovery $region
+    }
+    & $guard -Account $account -Region $region -PlanJson $planJson -AllowVerifiedOldApiCleanup:$allowCleanup
     if (!(Test-Path -LiteralPath $binding)) {
         @{ account=$account; region=$region } | ConvertTo-Json |
             Set-Content -LiteralPath $binding -Encoding ascii
     }
     Invoke-Native 'terraform' ($tf + @('apply','-input=false','-no-color','-lock-timeout=2m',$plan)) | Out-Host
+    if ($allowCleanup) { Assert-Cs2OldApiDeploymentRemoved $region }
     $outputs = Invoke-Native 'terraform' ($tf + @('output','-json')) | ConvertFrom-Json -AsHashtable
     foreach ($hostName in @('gateway','monitoring','soar')) {
         $instanceId = $outputs.instance_ids.value[$hostName]

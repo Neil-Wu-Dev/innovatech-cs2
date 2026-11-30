@@ -6,6 +6,10 @@ on:
         description: Authorize a new CS2 state on this runner for the first deployment
         type: boolean
         default: false
+      recover_tainted_state:
+        description: Verify and recover existing CS2 resources before deployment
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -29,6 +33,7 @@ jobs:
       CS2_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       CS2_DEPLOY_ROOT: ${{ vars.CS2_DEPLOY_ROOT }}
       CS2_INIT_STATE: ${{ inputs.initialize_state }}
+      CS2_RECOVER_TAINTED_STATE: ${{ inputs.recover_tainted_state }}
       AWS_EC2_METADATA_DISABLED: 'true'
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
       AWS_PAGER: ''
