@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import textwrap
 from types import SimpleNamespace
@@ -125,7 +126,7 @@ class EvidenceTests(unittest.TestCase):
                          USERPROFILE=r"C:\Users\fixture", HOMEDRIVE="C:", HOMEPATH=r"\Users\fixture")
         with (
             patch.dict(os.environ, inherited, clear=True),
-            patch.object(run.shutil, "which", return_value="fixture-aws"),
+            patch.object(shutil, "which", return_value="fixture-aws"),
             patch.object(run.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="{}")) as call,
         ):
             run.Aws(supplied)("sts", "get-caller-identity")
@@ -268,17 +269,99 @@ class EvidenceTests(unittest.TestCase):
                 patch.object(run, "waf_records", return_value=[incident]),
                 patch.object(run, "read_lease", side_effect=schedules),
                 patch.object(run, "collect_context"),
+                patch.object(run, "review_audit"),
             ):
                 run.observe(collector, fake_aws, "https://example.test", acl, 5)
             summary = {row["id"]: row["status"] for row in collector.results}
             for key in ("TC-01", "TC-02", "TC-03", "TC-06", "TC-08", "TC-10"):
                 self.assertEqual(summary[key], "PASS")
-            for key in ("TC-04", "TC-05", "TC-07", "TC-09"):
+            for key in ("TC-04", "TC-05", "TC-09"):
                 self.assertEqual(summary[key], "NOT VERIFIED")
+            self.assertEqual(summary["TC-07"], "SKIPPED")
             self.assertEqual([row["present"] for row in collector.evidence["ipset-transitions.json"]["records"]],
                              [False, True, False])
             self.assertFalse(run.same_source(origin, dict(recovery, client_ip="192.0.2.2")))
             self.assertEqual(collector.finish(), 1)
+
+    def test_only_tc07_is_skipped_and_other_verdicts_still_control_overall(self):
+        examples = (
+            ("PASS", "PASS", 9, 0, 0, 0),
+            ("FAIL", "FAIL", 8, 1, 0, 1),
+            ("NOT VERIFIED", "NOT VERIFIED", 8, 0, 1, 1),
+        )
+        for last_status, overall, passed, failed, unverified, code in examples:
+            with self.subTest(last_status=last_status), tempfile.TemporaryDirectory() as directory:
+                terminal = io.StringIO()
+                with contextlib.redirect_stdout(terminal):
+                    collector = run.Run(Path(directory))
+                    for number in range(1, 11):
+                        if number != 7:
+                            collector.result(number, last_status if number == 10 else "PASS",
+                                             "Offline fixture verdict.", run.time.monotonic())
+                    self.assertEqual(collector.finish(), code)
+                result = json.loads((collector.path / "results.json").read_text(encoding="utf-8"))
+                report = (collector.path / "report.html").read_text(encoding="utf-8")
+                summary = (collector.path / "summary.md").read_text(encoding="utf-8")
+                self.assertEqual((result["overall"], result["passed"], result["skipped"], result["failed"],
+                                  result["not_verified"]), (overall, passed, 1, failed, unverified))
+                self.assertEqual([row["id"] for row in result["tests"] if row["status"] == "SKIPPED"], ["TC-07"])
+                self.assertIn("AWS Sandbox IAM restrictions", result["tests"][6]["actual"])
+                self.assertIn('<tr class="skipped"><td>TC-07</td>', report)
+                self.assertIn("TC-07 SKIPPED", summary)
+                self.assertIn("TC-07 SKIPPED", terminal.getvalue())
+
+    def test_tc07_remains_skipped_when_no_incident_is_observed(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            collector = run.Run(Path(directory))
+            with patch.object(run, "live_probe", return_value=({"status": 503, "identity_matched": False}, None)):
+                run.observe(collector, lambda *args: {}, "https://example.test", {"ARN": ACL}, 5)
+            self.assertEqual(collector.results[6]["status"], "SKIPPED")
+            self.assertEqual(collector.results[9]["status"], "NOT VERIFIED")
+            self.assertEqual(collector.finish(), 1)
+
+    def test_audit_history_requires_exact_event_lease_and_removal(self):
+        instant = run.now()
+        incident = {"log_event_id": "waf-1", "sqli_rules": ["fixture"]}
+        shared = {"waf_log_id": "waf-1", "event_id": "event-1"}
+        lease = dict(shared, lease_id="lease-1", expires_at=100, schedule_name="fixture-schedule")
+        records = {
+            "event-processor": [dict(shared, stage="event-published")],
+            "block-ip": [dict(shared, stage="event-handled", outcome="blocked"),
+                         dict(lease, stage="ip-blocked", lease_event_id="event-1", lease_waf_log_id="waf-1"),
+                         dict(lease, stage="ip-expired", removed=True)],
+            "unblock-ip": [dict(lease, stage="expiry-forwarded")],
+        }
+
+        def fake_aws(*args):
+            component = args[3].removeprefix("/aws/lambda/innovatech-cs2-")
+            return {"events": [{"message": "CS2_AUDIT " + json.dumps(row), "timestamp": 1000}
+                               for row in records[component]]}
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            collector = run.Run(Path(directory))
+            run.review_audit(collector, fake_aws, incident, instant, instant)
+            self.assertEqual([collector.results[i - 1]["status"] for i in (4, 5, 9)], ["PASS"] * 3)
+            records["unblock-ip"][0]["lease_id"] = "different"
+            run.review_audit(collector, fake_aws, incident, instant, instant)
+            self.assertEqual(collector.results[8]["status"], "NOT VERIFIED")
+            records["block-ip"][0]["event_id"] = "different"
+            run.review_audit(collector, fake_aws, incident, instant, instant)
+            self.assertEqual(collector.results[4]["status"], "NOT VERIFIED")
+
+    def test_recovery_retries_and_checks_actual_same_source_allow(self):
+        origin = {"client_ip": "192.0.2.1", "source_type": "APIGW", "source_id": "cs2"}
+        healthy = {"status": 200, "identity_matched": True}
+        with (
+            patch.object(run, "live_probe", side_effect=[
+                ({"status": 403}, dict(origin, action="BLOCK")),
+                (healthy, dict(origin, client_ip="192.0.2.2", action="ALLOW")),
+                (healthy, dict(origin, action="ALLOW")),
+            ]) as probe,
+            patch.object(run.time, "sleep") as pause,
+        ):
+            self.assertTrue(run.verify_recovered_health(None, None, "https://example.test", None, origin))
+        self.assertEqual(probe.call_count, 3)
+        self.assertEqual([call.args[0] for call in pause.call_args_list], [2, 4])
 
 
 if __name__ == "__main__":

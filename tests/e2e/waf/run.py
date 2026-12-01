@@ -26,6 +26,16 @@ POLL_INTERVAL = 5
 LOG_TIMEOUT = 60
 BLOCK_TIMEOUT = 90
 UNBLOCK_GRACE = 240
+RECOVERY_WINDOW = 180
+INDEPENDENT_CLIENT_CASE = 7
+INDEPENDENT_CLIENT_SKIP = "AWS Sandbox IAM restrictions prevent provisioning or attaching the independent client's SSM instance profile."
+AUDIT_GROUPS = {
+    "event-processor": {"event-published"},
+    "block-ip": {"event-handled", "ip-blocked", "ip-expired"},
+    "unblock-ip": {"expiry-forwarded"},
+}
+AUDIT_FIELDS = {"stage", "waf_log_id", "event_id", "lease_id", "schedule_name", "expires_at", "removed",
+                "outcome", "lease_event_id", "lease_waf_log_id"}
 FILES = (
     "http-responses.json", "waf-events.json", "lambda-events.json",
     "eventbridge-evidence.json", "ipset-transitions.json", "scheduler-evidence.json",
@@ -48,7 +58,6 @@ LIMITATIONS = {
     4: "Lambda publication logs do not include the WAF event ID.",
     5: "Target configuration does not prove a specific event was delivered.",
     6: "A single IP Set snapshot does not establish an incident-specific block transition.",
-    7: "No independent public client was exercised.",
     8: "No incident-correlated scheduler invocation or lease was established.",
     9: "A single IP Set snapshot does not establish automatic unblocking.",
     10: "A health response alone does not establish recovery from an earlier block.",
@@ -75,6 +84,7 @@ class Run(EvidenceRun):
                          [(f"TC-{index:02}", name, expected) for index, (name, expected) in enumerate(CASES, 1)],
                          FILES, LIMITATIONS, scope="AWS WAF / API Gateway to CloudWatch, Lambda, EventBridge and Scheduler.",
                          method="Benign health probes and read-only AWS observations.")
+        self.result(INDEPENDENT_CLIENT_CASE, "SKIPPED", INDEPENDENT_CLIENT_SKIP, time.monotonic())
         self.context["mode"] = "read-only AWS evidence and benign health probe"
 
 
@@ -184,7 +194,7 @@ def wait_for(check, seconds):
         time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
 
-def match_probe(aws, acl_arn, response, sent_at):
+def match_probe(aws, acl_arn, response, sent_at, *, timeout=LOG_TIMEOUT):
     ids = response["request_ids"]
     if not ids:
         return None
@@ -199,7 +209,7 @@ def match_probe(aws, acl_arn, response, sent_at):
             raise EvidenceError("The health request matched multiple distinct WAF requests.")
         return next(iter(matching.values()), None)
 
-    return wait_for(find, LOG_TIMEOUT)
+    return wait_for(find, timeout)
 
 
 def sample_ipset(run, aws, acl, address):
@@ -254,12 +264,12 @@ def lease_expiration(schedule, ip, detected_at):
     return None
 
 
-def live_probe(run, aws, endpoint, acl, phase):
+def live_probe(run, aws, endpoint, acl, phase, *, timeout=LOG_TIMEOUT):
     sent_at = now()
     evidence = probe(endpoint, run.run_id)
     old = run.evidence["http-responses.json"]["records"]
     run.save("http-responses.json", old + [dict(evidence, phase=phase)])
-    matched = match_probe(aws, acl["ARN"], evidence, sent_at)
+    matched = match_probe(aws, acl["ARN"], evidence, sent_at, timeout=timeout)
     if matched:
         old = run.evidence["waf-events.json"]["records"]
         run.save("waf-events.json", old + [dict(matched, phase=phase)])
@@ -269,6 +279,90 @@ def live_probe(run, aws, endpoint, acl, phase):
 def same_source(first, second):
     return second and all(first.get(key) and first[key] == second.get(key)
                           for key in ("client_ip", "source_type", "source_id"))
+
+
+def review_audit(run, aws, incident, start, end, *, verify_expiry=True):
+    """Verify recorded defensive actions for an existing incident."""
+    clock = time.monotonic()
+    waf_id = incident["log_event_id"]
+    if not waf_id or not incident["sqli_rules"]:
+        return
+    records, errors = [], []
+    for component, stages in AUDIT_GROUPS.items():
+        try:
+            data = aws("logs", "filter-log-events", "--log-group-name", f"/aws/lambda/{PREFIX}-{component}",
+                       "--start-time", str(int(start.timestamp() * 1000)),
+                       "--end-time", str(int(end.timestamp() * 1000)), "--filter-pattern", '"CS2_AUDIT"')
+        except EvidenceError as exc:
+            errors.append(str(exc))
+            continue
+        for event in data.get("events", []):
+            _, marker, payload = event.get("message", "").partition("CS2_AUDIT ")
+            if not marker:
+                continue
+            try:
+                row = json.loads(payload)
+            except ValueError:
+                continue
+            if (isinstance(row, dict) and isinstance(row.get("stage"), str) and row["stage"] in stages
+                    and row.get("waf_log_id") == waf_id and type(event.get("timestamp")) is int
+                    and all(type(row.get(key)) in (str, int, bool, type(None)) for key in AUDIT_FIELDS)):
+                records.append({**{key: row[key] for key in AUDIT_FIELDS & row.keys()},
+                                "component": component, "observed_utc": datetime.fromtimestamp(
+                                    event["timestamp"] / 1000, timezone.utc).isoformat()})
+
+    def stage(name):
+        return [row for row in records if row["stage"] == name]
+
+    published = {row["event_id"] for row in stage("event-published")
+                 if isinstance(row.get("event_id"), str) and row["event_id"]}
+    delivered = [row for row in stage("event-handled") if row.get("event_id") in published
+                 and row.get("outcome") in {"blocked", "already-blocked", "expired-event", "capacity", "expired-lease"}]
+    blocked_ids = {row["event_id"] for row in delivered if row["outcome"] == "blocked"}
+    leases = {(row["event_id"], row["lease_id"], row["expires_at"], row["schedule_name"])
+              for row in stage("ip-blocked") if row.get("event_id") in blocked_ids and row.get("lease_id")
+              and type(row.get("expires_at")) is int and row.get("schedule_name")
+              and row.get("lease_event_id") == row["event_id"] and row.get("lease_waf_log_id") == waf_id}
+    forwarded = {(row.get("event_id"), row.get("lease_id"), row.get("expires_at"))
+                 for row in stage("expiry-forwarded")}
+    expired = [row for row in stage("ip-expired") if row.get("removed") is True
+               and (row.get("event_id"), row.get("lease_id"), row.get("expires_at"), row.get("schedule_name")) in leases
+               and (row.get("event_id"), row.get("lease_id"), row.get("expires_at")) in forwarded]
+    existing = run.evidence["lambda-events.json"]["records"]
+    run.save("lambda-events.json", existing + records, " ".join(errors) or None)
+    if delivered:
+        targets = run.evidence["eventbridge-evidence.json"]["records"]
+        run.save("eventbridge-evidence.json", targets + delivered, "Matched target execution by both event IDs.")
+    if expired:
+        history = run.evidence["scheduler-evidence.json"]["records"]
+        run.save("scheduler-evidence.json", history + stage("expiry-forwarded") + expired,
+                 "Successful removal matched the recorded lease and expiry callback.")
+    for number, matched, yes, no in (
+        (4, published, "Exact WAF log ID matched a successful EventBridge publication.", "No matching publication audit record."),
+        (5, delivered, "The target handled the same WAF and EventBridge IDs.", "No paired target execution audit record."),
+        (9, expired, "The matching expiry callback removed the entry.", "No matching lease callback and removal audit records."),
+    ):
+        if number == 9 and run.results[number - 1]["status"] in {"FAIL", "ERROR"}:
+            continue
+        if number != 9 or verify_expiry:
+            run.result(number, "PASS" if matched else "NOT VERIFIED", yes if matched else no, clock)
+
+
+def verify_recovered_health(run, aws, endpoint, acl, baseline):
+    deadline = time.monotonic() + RECOVERY_WINDOW
+    delay = 2
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        try:
+            recovered, row = live_probe(run, aws, endpoint, acl, "recovery", timeout=min(20, remaining))
+        except (URLError, TimeoutError):
+            recovered, row = {}, None
+        if (time.monotonic() <= deadline and recovered.get("status") == 200 and recovered.get("identity_matched")
+                and same_source(baseline, row) and row["action"] == "ALLOW"):
+            return True
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        delay = min(delay * 2, 15)
+    return False
 
 
 def observe(run, aws, endpoint, acl, detection_timeout):
@@ -314,8 +408,13 @@ def observe(run, aws, endpoint, acl, detection_timeout):
         return
     run.result(2, "PASS", "Managed SQLi match recorded on an allowed request, consistent with Count.", clock)
 
-    observe_response(run, aws, endpoint, acl, baseline, incident, ip)
-    collect_context(run, aws, acl, None, start, now())
+    removed = observe_response(run, aws, endpoint, acl, baseline, incident, ip)
+    end = now()
+    collect_context(run, aws, acl, None, start, end)
+    if removed:
+        review_audit(run, aws, incident, start, end)
+    else:
+        review_audit(run, aws, incident, start, end, verify_expiry=False)
 
 
 def observe_response(run, aws, endpoint, acl, baseline, incident, ip):
@@ -354,11 +453,11 @@ def observe_response(run, aws, endpoint, acl, baseline, incident, ip):
         run.result(9, "FAIL", "The IP remained present through the recovery deadline.", release_clock)
         return
     run.result(9, "NOT VERIFIED", "Observed removal. The deployed logs cannot attribute it to this lease callback.", release_clock)
-    recovered, record = live_probe(run, aws, endpoint, acl, "recovery")
-    if recovered["status"] == 200 and recovered["identity_matched"] and same_source(baseline, record) and record["action"] == "ALLOW":
-        run.result(10, "PASS", "Verified a healthy response from the baseline source after IP Set removal.", release_clock)
-    else:
-        run.result(10, "NOT VERIFIED", "Could not verify a healthy same-source response after removal.", release_clock)
+    recovered = verify_recovered_health(run, aws, endpoint, acl, baseline)
+    run.result(10, "PASS" if recovered else "FAIL",
+               "Same-source HTTP 200 and WAF ALLOW after removal." if recovered else
+               "Verified recovery did not arrive within the polling window.", release_clock)
+    return True
 
 
 def collect(run, args, aws):
@@ -397,6 +496,8 @@ def collect(run, args, aws):
             run.result(3, "NOT VERIFIED", str(exc), clock)
 
     collect_context(run, aws, acl, observed, args.start, args.end)
+    if observed:
+        review_audit(run, aws, observed, args.start, args.end)
 
 
 def collect_context(run, aws, acl, record, start, end):

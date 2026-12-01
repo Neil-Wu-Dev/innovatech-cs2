@@ -36,7 +36,7 @@ class Run:
 
     def log(self, message, status=None):
         line = f"{now().isoformat()} {message}"
-        color = {"PASS": "32", "FAIL": "31", "ERROR": "31", "NOT VERIFIED": "33"}.get(status)
+        color = {"PASS": "32", "FAIL": "31", "ERROR": "31", "NOT VERIFIED": "33", "SKIPPED": "33"}.get(status)
         if color and sys.stdout.isatty() and "NO_COLOR" not in os.environ:
             print(f"\x1b[{color}m{line}\x1b[0m", flush=True)
         else:
@@ -63,19 +63,21 @@ class Run:
     def finish(self):
         passed = sum(row["status"] == "PASS" for row in self.results)
         failed = sum(row["status"] in {"FAIL", "ERROR"} for row in self.results)
-        remaining = len(self.results) - passed - failed
-        overall = "FAIL" if failed or self.error else "PASS" if not remaining else "NOT VERIFIED"
+        skipped = sum(row["status"] == "SKIPPED" for row in self.results)
+        remaining = len(self.results) - passed - failed - skipped
+        overall = "FAIL" if failed or self.error else "PASS" if passed and not remaining else "NOT VERIFIED"
         duration = round(time.monotonic() - self.clock, 3)
         result = {
             "run_id": self.run_id, "started_utc": self.started.isoformat(), "overall": overall,
-            "duration_seconds": duration, "passed": passed, "failed": failed, "not_verified": remaining,
+            "duration_seconds": duration, "passed": passed, "skipped": skipped, "failed": failed, "not_verified": remaining,
             "environment": self.context, "error": self.error, "tests": self.results,
             "last_ip_set_observation": (self.evidence.get("ipset-transitions.json", {}).get("records") or [None])[-1],
             "evidence_directory": str(self.path), "evidence": self.evidence,
         }
         self.write_json("results.json", result)
         highlights = [
-            f"Overall Test Result: {overall}", f"Passed / Failed / Not Verified: {passed} / {failed} / {remaining}",
+            f"Overall Test Result: {overall}",
+            f"Passed / Skipped / Failed / Not Verified: {passed} / {skipped} / {failed} / {remaining}",
             f"Total Execution Duration: {duration:.3f}s", f"Run ID: {self.run_id}",
             f"Evidence Directory: {self.path}", f"HTML Report: {self.path / 'report.html'}",
             f"Summary File: {self.path / 'summary.md'}",
@@ -123,7 +125,7 @@ content="width=device-width, initial-scale=1"><title>CS2 Infrastructure Validati
 body{background:#101820;color:#eef6fa;font:16px/1.5 system-ui;margin:0}main{max-width:1100px;margin:auto;padding:2rem}
 a{color:#86d3e2}table{border-collapse:collapse;width:100%;background:#17242d}td,th{padding:.6rem;text-align:left;
 border-bottom:1px solid #43505a}th{background:#243946}.pass td:nth-child(3){color:#86e2a2}
-.fail td:nth-child(3),.error td:nth-child(3){color:#ff9797}.not-verified td:nth-child(3){color:#f4cc78}
+.fail td:nth-child(3),.error td:nth-child(3){color:#ff9797}.not-verified td:nth-child(3),.skipped td:nth-child(3){color:#f4cc78}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}ul{padding-left:1.5rem}</style><main>
 <h1>Innovatech Solutions / CS2 Infrastructure Validation</h1>
 """ + f"<h2>{esc(self.title)}</h2><p>{esc(self.scope)}</p><p>{esc(self.method)}</p><h2>Final conclusion</h2><ul>" + "".join(f"<li>{esc(line)}</li>" for line in highlights) +
