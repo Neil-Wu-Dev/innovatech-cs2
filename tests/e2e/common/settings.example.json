@@ -1,0 +1,14 @@
+{
+  "vms": {
+    "management": {"provider": "", "id": ""},
+    "windows": {"provider": "", "id": ""},
+    "linux": {"provider": "", "id": ""}
+  },
+  "management": {
+    "ssh_target": "",
+    "known_hosts_file": "",
+    "identity_file": "",
+    "machine_id_sha256": "",
+    "ansible_inventory": ""
+  }
+}

@@ -37,6 +37,39 @@ __pycache__/
 venv/
 .coverage
 htmlcov/
+# WAF end-to-end evidence and local test settings
+/test-artifacts/
+.coverage.*
+/tests/e2e/waf/.local/
+/tests/e2e/waf/.tmp/
+/tests/e2e/waf/coverage.xml
+/tests/e2e/waf/coverage.json
+# Shared local test configuration and VM storage
+/tests/e2e/.local/
+/vm-storage/
+/innovatech-cs2-vms/
+*.vdi
+*.vmdk
+*.vhd
+*.vhdx
+*.avhd
+*.avhdx
+*.qcow2
+*.iso
+*.vbox
+*.vbox-prev
+*.vmx
+*.vmxf
+*.vmcx
+*.vmrs
+*.vmgs
+*.nvram
+*.vmsn
+*.vmsd
+*.vmss
+*.vmem
+*.sav
+*.lck/
 # Node.js
 node_modules/
 dist/
