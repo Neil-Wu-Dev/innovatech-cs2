@@ -58,17 +58,21 @@ jobs:
       - uses: actions/checkout@v4.3.0
         with:
           persist-credentials: false
-      - name: Use preinstalled Windows tooling
-        shell: powershell
-        run: |
-          if (-not (Get-Command terraform.exe -ErrorAction SilentlyContinue)) {
-            if (!$env:CS2_TERRAFORM_BIN -or !(Test-Path -LiteralPath $env:CS2_TERRAFORM_BIN -PathType Leaf)) {
-              throw 'Preinstalled Terraform is unavailable.'
-            }
-            Split-Path $env:CS2_TERRAFORM_BIN | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          }
+      - name: Prepare Terraform for infrastructure deployment
+        if: inputs.mode == 'plan' || inputs.mode == 'apply'
+        uses: hashicorp/setup-terraform@v3.1.2
+        with:
+          terraform_version: '1.14.3'
+          terraform_wrapper: false
+
       - name: Check Windows Terraform deployment tooling
+        if: inputs.mode == 'plan' || inputs.mode == 'apply'
         run: ./scripts/deploy-infrastructure.ps1 -Preflight
+
+      - name: Check Windows service deployment tooling
+        if: inputs.mode == 'network' || inputs.mode == 'bootstrap-soar' || inputs.mode == 'services'
+        run: ./scripts/deploy.ps1 -Preflight
+
       - name: Obtain temporary Sandbox credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v6.3.1
         with:
