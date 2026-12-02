@@ -228,7 +228,7 @@ ansible "$release/ansible/playbooks/stacks.yml" "${overlay[@]}" -l monitoring \
   -e "cs2_stack_env_dir=$cfg"
 ansible "$release/ansible/playbooks/bootstrap.yml" "${overlay[@]}" -l gateway,monitoring,soar
 ansible "$release/ansible/playbooks/verify.yml" "${overlay[@]}" -l gateway,monitoring,soar
-# Local guests are provisioned by the on-demand test controller, not the cloud rollout.
+# Local telemetry is provisioned by scripts/deploy-local-telemetry.py, independently of E2E tests.
 # Require real service readiness before provisioning API authentication material.
 for url in http://10.72.10.10:3000/api/health http://10.72.10.10:3100/ready http://10.72.10.10:9090/-/ready; do
   for attempt in {1..24}; do

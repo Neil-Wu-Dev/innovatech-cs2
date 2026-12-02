@@ -5,18 +5,46 @@
     update_cache: true
     cache_valid_time: 3600
     lock_timeout: 180
+- name: Detect installed Alloy package version
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - -W
+      - '-f=${db:Status-Status} ${Version}'
+      - alloy
+  register: cs2_alloy_installed
+  changed_when: false
+  failed_when: cs2_alloy_installed.rc not in [0, 1]
+  check_mode: false
+
 - name: Download and verify the pinned Alloy package
   ansible.builtin.get_url:
     url: "https://github.com/grafana/alloy/releases/download/v{{ alloy_version }}/alloy-{{ alloy_version }}-1.amd64.deb"
     checksum: "sha256:377305c1a6528b8312c3ca60dcc98dacc066244c7d126f9b947069db47501efc"
     dest: "/var/tmp/alloy-{{ alloy_version }}-1.amd64.deb"
     mode: "0644"
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - cs2_alloy_installed.stdout != ('installed ' ~ alloy_version ~ '-1')
 - name: Install the verified Alloy package
   ansible.builtin.apt:
     deb: "/var/tmp/alloy-{{ alloy_version }}-1.amd64.deb"
     lock_timeout: 180
+  when:
+    - not ansible_check_mode
+    - cs2_alloy_installed.stdout != ('installed ' ~ alloy_version ~ '-1')
+- name: Verify installed Alloy package version
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - -W
+      - '-f=${db:Status-Status} ${Version}'
+      - alloy
+  register: cs2_alloy_verified
+  changed_when: false
+  failed_when: cs2_alloy_verified.stdout != ('installed ' ~ alloy_version ~ '-1')
   when: not ansible_check_mode
+
 - name: Grant Alloy journal access
   ansible.builtin.user:
     name: alloy

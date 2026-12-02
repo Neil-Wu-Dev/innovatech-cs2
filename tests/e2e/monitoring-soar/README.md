@@ -12,3 +12,16 @@ python -B tests/e2e/monitoring-soar/run.py --config D:\CS2-Script2\settings.json
 ```
 
 The network and monitoring tests manage the same three guests and shut them down after each run. The controlled alert uses uniquely marked journal records on the two Ubuntu clients. The collector matches Loki records, Grafana's firing state, the Shuffle execution, and the persisted incident ID. Existing Windows collection and alert definitions remain available for additional Windows nodes.
+
+
+## Independent local telemetry deployment
+
+Deploy the local clients from the Windows hypervisor host:
+
+    python -B scripts/deploy-local-telemetry.py --config D:/CS2-Script2/settings.json
+
+The deployment checks the installed Alloy package version, installs only
+when required, reconciles configuration, enables autostart, verifies
+both clients, and shuts down all three bound guests.
+
+Script 3 no longer installs or configures Alloy.

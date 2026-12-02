@@ -318,35 +318,6 @@ def start_bound_guests(settings, guests, run, gateway_ip=None):
     wait_ready(settings, "management", timeout=90, services=True)
 
 
-def deploy_local_telemetry(settings, run):
-    import io
-    import tarfile
-    # Send only the local telemetry role, template, and dependency manifests.
-    # No credentials or untracked secrets are packaged.
-    names = ("ansible/ansible.cfg", "ansible/playbooks/bootstrap.yml", "ansible/roles/linux_alloy",
-             "monitoring/alloy/linux/config.alloy.j2")
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for name in names:
-            path = ROOT / name
-            if path.is_symlink() or any(p.is_symlink() for p in path.rglob("*")):
-                raise EvidenceError("Refusing redirected telemetry sources.")
-            archive.add(path, arcname=name)
-    mgmt = Management(settings)
-    inv = shlex.quote(mgmt.inventory)
-    shell = ("set -eu; umask 077; stage=$(mktemp -d /tmp/cs2-telemetry.XXXXXXXXXX); "
-             "trap 'rm -rf -- \"$stage\"' EXIT; tar -xzf - -C \"$stage\"; "
-             "cd \"$stage\"; export ANSIBLE_CONFIG=\"$stage/ansible/ansible.cfg\"; "
-             "v=$HOME/.local/share/innovatech-cs2/venv/bin; "
-             f'"$v/ansible-playbook" -i {inv} ansible/playbooks/bootstrap.yml --limit client-1,client-2 '
-             '-e cs2_monitoring_target=10.72.10.10 -e cs2_alloy_autostart=false')
-    try:
-        subprocess.run([*mgmt.args, "bash -c " + shlex.quote(shell)], input=buffer.getvalue(),
-                       check=True, timeout=900)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise EvidenceError("Local telemetry rollout did not complete.") from exc
-    run.log("Both local clients reconciled with the checked-in Alloy role.")
-
 
 def execute(module, title, labels, files, collect, argv=None, *, manage_vms=False):
     parser = argparse.ArgumentParser(description=title)
@@ -394,8 +365,6 @@ def execute(module, title, labels, files, collect, argv=None, *, manage_vms=Fals
             guests = {role: selected(settings, providers, role) for role in ROLES}
             run.save("vm-status.json", [*run.evidence["vm-status.json"]["records"],
                                        {"phase": "after startup", "providers": providers, "guests": guests}])
-        if module == "monitoring-soar-e2e" and aws and shutdown and not run.context.get("vm_startup"):
-            deploy_local_telemetry(settings, run)
         collect(run, settings, guests, aws)
     except KeyboardInterrupt:
         run.error = "Run interrupted; saved collected evidence."
