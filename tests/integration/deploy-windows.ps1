@@ -158,7 +158,12 @@ function ssh {
         'if systemctl *' { 'no' }
         'ip -j route get *' { '[{"dev":"wg0","prefsrc":"10.73.0.4"}]' }
         'ssh-keyscan *' {
-            $endpoint = [regex]::Match($args[-1], '10\.72\.(?:10|20)\.10').Value
+            $endpoint = [regex]::Match($args[-1], '\b(?:\d{1,3}\.){3}\d{1,3}\b').Value
+            if ($endpoint -notin @($global:CS2Test.public,
+                $global:CS2Test.hosts.monitoring,
+                $global:CS2Test.hosts.soar)) {
+                throw 'Unexpected SSH scan endpoint.'
+            }
             "$endpoint ssh-ed25519 AAAA"
         }
         '*bash scripts/deploy-management.sh deploy' { $global:CS2Test.trace.Add('management-deploy') }
@@ -168,8 +173,7 @@ function ssh {
     }
 }
 function ssh-keyscan {
-    $global:LASTEXITCODE = 0
-    "$($args[-1]) ssh-ed25519 AAAA"
+    throw 'Windows ssh-keyscan must never be used for deployment.'
 }
 function scp { $global:LASTEXITCODE = 0; $global:CS2Test.trace.Add('upload') }
 function Invoke-RestMethod {

@@ -25,7 +25,7 @@ if (!$windows -or $architecture -notin 'AMD64', 'X64') {
 if ($env:RUNNER_NAME -cne 'innovatech-cs2-runner') {
     throw 'The selected runner is not innovatech-cs2-runner.'
 }
-foreach ($name in 'aws', 'git', 'ssh', 'scp', 'ssh-keygen', 'ssh-keyscan') {
+foreach ($name in 'aws', 'git', 'ssh', 'scp', 'ssh-keygen') {
     Get-Command $name -ErrorAction Stop | Out-Null
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -221,7 +221,8 @@ try {
         }
         if (!$count) { throw "No trusted host key matched $endpoint." }
     }
-    $publicScan = @(Invoke-Native ssh-keyscan @('-T','8','-t','ed25519,ecdsa,rsa',$publicIp))
+    $publicScan = @(Invoke-Native ssh @('-F',$sshConfig,'cs2-management',
+        "ssh-keyscan -T 8 -t ed25519,ecdsa,rsa $publicIp 2>/dev/null"))
     Add-VerifiedPin $publicIp $instances.gateway.fingerprints $publicScan
     $cloudIdentity = $cloudKey.Replace('\','/')
     $cloudPins = $cloudKnown.Replace('\','/')
