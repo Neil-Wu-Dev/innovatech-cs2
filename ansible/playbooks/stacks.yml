@@ -89,6 +89,26 @@
         that: compose_env.stat.exists and compose_env.stat.mode == '0600'
         fail_msg: "Create {{ compose_dir }}/.env with mode 0600 using the corresponding example."
       when: not (cs2_stage_only | default(false) | bool)
+    - name: Reconcile persistent Shuffle execution network
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if ! docker node ls -q >/dev/null 2>&1; then
+          docker swarm init --advertise-addr 10.72.20.10 >/dev/null
+          echo changed
+        fi
+        if ! docker network inspect shuffle_swarm_executions >/dev/null 2>&1; then
+          docker network create --driver overlay --attachable --subnet 10.224.224.0/24 shuffle_swarm_executions >/dev/null
+          echo changed
+        fi
+        docker network inspect shuffle_swarm_executions | python3 -c 'import json,sys; n=json.load(sys.stdin)[0]; assert n["Driver"]=="overlay" and n["Attachable"] and n["Scope"]=="swarm"'
+      args:
+        executable: /bin/bash
+      register: cs2_execution_network
+      changed_when: "'changed' in cs2_execution_network.stdout_lines"
+      when:
+        - cs2_stack == 'shuffle'
+        - not (cs2_stage_only | default(false) | bool)
+
     - name: Apply and build the stack
       community.docker.docker_compose_v2:
         project_src: "{{ compose_dir }}"
@@ -99,3 +119,48 @@
         wait: true
         wait_timeout: 240
       when: not (cs2_stage_only | default(false) | bool)
+
+
+    - name: Reconcile Shuffle Worker network membership
+      ansible.builtin.shell: |
+        set -euo pipefail
+        network=$(docker network inspect shuffle_swarm_executions | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["Id"])')
+        membership=$(docker service inspect shuffle-workers | python3 -c 'import json,sys; print(" ".join(n["Target"] for n in (json.load(sys.stdin)[0]["Spec"]["TaskTemplate"].get("Networks") or [])))')
+        if [[ " $membership " != *" $network "* && " $membership " != *" shuffle_swarm_executions "* ]]; then
+          timeout 150 docker service update --detach=false --network-add "$network" shuffle-workers >/dev/null
+          echo changed
+        fi
+      args:
+        executable: /bin/bash
+      register: cs2_worker_network
+      retries: 12
+      delay: 10
+      until: cs2_worker_network.rc == 0
+      changed_when: "'changed' in cs2_worker_network.stdout_lines"
+      when:
+        - cs2_stack == 'shuffle'
+        - not (cs2_stage_only | default(false) | bool)
+
+    - name: Verify actual Shuffle Worker communication
+      ansible.builtin.shell: |
+        set -euo pipefail
+        worker=$(docker ps -q --filter label=com.docker.swarm.service.name=shuffle-workers)
+        test -n "$worker"
+        test "$(echo "$worker" | wc -l)" -eq 1
+
+        response=$(docker exec shuffle-orborus wget -S -T 5 -O /dev/null http://shuffle-workers:33333/ 2>&1 || true)
+        printf '%s\n' "$response" | grep -Eq 'HTTP/[0-9.]+ [1-5][0-9][0-9]'
+
+        docker exec "$worker" wget -T 8 -q -O /dev/null http://shuffle-backend:5001/api/v1/checkusers
+
+        echo "Orborus -> Worker -> Backend verified"
+      args:
+        executable: /bin/bash
+      register: cs2_worker_health
+      retries: 24
+      delay: 5
+      until: cs2_worker_health.rc == 0
+      changed_when: false
+      when:
+        - cs2_stack == 'shuffle'
+        - not (cs2_stage_only | default(false) | bool)

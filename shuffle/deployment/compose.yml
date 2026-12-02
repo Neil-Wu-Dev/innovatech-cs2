@@ -16,6 +16,10 @@ services:
   backend:
     image: ghcr.io/shuffle/shuffle-backend:2.3.0
     container_name: shuffle-backend
+    networks:
+      default: {}
+      executions:
+        aliases: [shuffle-backend]
     environment:
       <<: *shuffle-env
       DOCKER_API_VERSION: "1.44"
@@ -43,11 +47,15 @@ services:
   orborus:
     image: ghcr.io/shuffle/shuffle-orborus:2.3.0
     container_name: shuffle-orborus
+    networks:
+      default: {}
+      executions: {}
     environment:
       <<: *shuffle-env
       ORG_ID: Shuffle
       DOCKER_API_VERSION: "1.44"
       SHUFFLE_SWARM_CONFIG: run
+      SHUFFLE_SWARM_NETWORK_NAME: shuffle_swarm_executions
       SHUFFLE_WORKER_IMAGE: ghcr.io/shuffle/shuffle-worker:2.3.0
       SHUFFLE_CONTAINER_AUTO_CLEANUP: "true"
       SHUFFLE_LOGS_DISABLED: "true"
@@ -96,6 +104,11 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
+networks:
+  executions:
+    external: true
+    name: shuffle_swarm_executions
+
 volumes:
   opensearch:
   apps:
