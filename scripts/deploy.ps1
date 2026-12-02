@@ -172,17 +172,25 @@ try {
             throw "EC2 identity or network scope check failed for $hostName."
         }
         for ($attempt = 1; $attempt -le 20; $attempt++) {
-            $console = Invoke-Native aws @('ec2','get-console-output','--latest','--region',$region,
-                '--instance-id',$instance.id,'--output','json') | ConvertFrom-Cs2Json -AsHashtable
-            $log = [string]$console['Output']
-            try { $log = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($log)) } catch [FormatException] {}
-            $blocks = [regex]::Matches($log, '(?s)BEGIN SSH HOST KEY FINGERPRINTS.*?END SSH HOST KEY FINGERPRINTS')
-            if ($blocks.Count) {
-                $instance.fingerprints = @([regex]::Matches($blocks[($blocks.Count - 1)].Value, 'SHA256:[A-Za-z0-9+/]{43}') |
-                    ForEach-Object Value | Select-Object -Unique)
-                if ($instance.fingerprints.Count) { break }
+            foreach ($consoleMode in '--latest', '--no-latest') {
+                $console = Invoke-Native aws @('ec2','get-console-output',$consoleMode,'--region',$region,
+                    '--instance-id',$instance.id,'--output','json') | ConvertFrom-Cs2Json -AsHashtable
+                $log = [string]$console['Output']
+                try {
+                    $log = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($log))
+                } catch [FormatException] {}
+                $blocks = [regex]::Matches($log, '(?s)BEGIN SSH HOST KEY FINGERPRINTS.*?END SSH HOST KEY FINGERPRINTS')
+                if ($blocks.Count) {
+                    $instance.fingerprints = @([regex]::Matches($blocks[($blocks.Count - 1)].Value, 'SHA256:[A-Za-z0-9+/]{43}') |
+                        ForEach-Object Value | Select-Object -Unique)
+                    if ($instance.fingerprints.Count) {
+                        Write-Host "EC2 fingerprint evidence verified: $hostName ($consoleMode)"
+                        break
+                    }
+                }
             }
-            Start-Sleep -Seconds 15
+            if ($instance.ContainsKey('fingerprints') -and $instance.fingerprints.Count) { break }
+            if ($attempt -lt 20) { Start-Sleep -Seconds 15 }
         }
         if (!$instance.ContainsKey('fingerprints') -or !$instance.fingerprints.Count) {
             throw "No verified EC2 SSH fingerprints available for $hostName."

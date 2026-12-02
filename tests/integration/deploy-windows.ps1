@@ -81,6 +81,11 @@ function aws {
             @{KeyPairs=@(@{PublicKey='ssh-ed25519 AAAA'})} | ConvertTo-Json -Depth 4 -Compress
         }
         'get-console-output' {
+            if (($args -contains '--latest') -and
+                ($args -notcontains $global:CS2Test.ids.gateway)) {
+                @{Output=''} | ConvertTo-Json -Compress
+                return
+            }
             @{Output="BEGIN SSH HOST KEY FINGERPRINTS`n256 SHA256:$($global:CS2Test.pin) (ED25519)`nEND SSH HOST KEY FINGERPRINTS"} |
                 ConvertTo-Json -Compress
         }
