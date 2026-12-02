@@ -8,7 +8,9 @@ contactPoints:
         disableResolveMessage: true
         settings:
           url: $CS2_SHUFFLE_WEBHOOK
-          httpMethod: POST
+          http_method: POST
+          username: cs2-grafana
+          password: $CS2_SHUFFLE_WEBHOOK_PASSWORD
   - orgId: 1
     name: cs2-operations
     receivers:

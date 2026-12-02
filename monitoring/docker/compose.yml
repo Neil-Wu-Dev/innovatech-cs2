@@ -35,14 +35,15 @@ services:
       GF_UNIFIED_ALERTING_STATE_HISTORY_ENABLED: "true"
       GF_UNIFIED_ALERTING_STATE_HISTORY_BACKEND: prometheus
       GF_UNIFIED_ALERTING_STATE_HISTORY_PROMETHEUS_TARGET_DATASOURCE_UID: cs2-prom
-      GF_SMTP_ENABLED: "true"
-      GF_SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST}
-      GF_SMTP_USER: ${SMTP_USER:?Set SMTP_USER}
-      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP_PASSWORD}
-      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:?Set SMTP_FROM}
+      GF_SMTP_ENABLED: ${GRAFANA_SMTP_ENABLED:-false}
+      GF_SMTP_HOST: ${SMTP_HOST:-}
+      GF_SMTP_USER: ${SMTP_USER:-}
+      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:-admin@grafana.localhost}
       GF_SMTP_STARTTLS_POLICY: MandatoryStartTLS
-      CS2_OPS_EMAIL: ${OPS_EMAIL:?Set OPS_EMAIL}
+      CS2_OPS_EMAIL: ${OPS_EMAIL:-unconfigured@example.invalid}
       CS2_SHUFFLE_WEBHOOK: ${SHUFFLE_WEBHOOK_URL:?Set SHUFFLE_WEBHOOK_URL}
+      CS2_SHUFFLE_WEBHOOK_PASSWORD: ${SHUFFLE_WEBHOOK_PASSWORD:?Set webhook password}
     volumes:
       - grafana:/var/lib/grafana
       - ../grafana/provisioning:/etc/grafana/provisioning:ro

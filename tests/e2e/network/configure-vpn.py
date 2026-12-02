@@ -10,8 +10,6 @@ import sys
 import os
 import base64
 import hashlib
-import getpass
-import secrets
 import time
 
 
@@ -133,7 +131,7 @@ try {
     subprocess.run([str(ps), "-NoProfile", "-NonInteractive", "-Command", wrapper], check=True, timeout=130)
 
 
-def prepare_management(root, service_stage=None):
+def prepare_management(root):
     # This operator-only mode uses the existing local bootstrap identity, not the EC2 private key.
     sys.path.insert(0, str(ROOT))
     from tests.e2e.common.vm import load_settings, inventory, selected, change, wait_power_state, wait_ready
@@ -159,13 +157,11 @@ def prepare_management(root, service_stage=None):
             raise RuntimeError("Management VM is not in a supported state.")
         # Recover an already running Management guest from an
         # interrupted access-preparation operation.
-        if state == "running" and service_stage is None:
+        if state == "running":
             started = True
         wait_ready(settings, "management", timeout=120)
         mgmt = Management(settings)
-        if service_stage:
-            configure_service_inputs(mgmt, service_stage)
-            return
+
         deploy = Path(r"D:\CS2Deployment")
         if not deploy.is_dir() or deploy.is_symlink():
             raise RuntimeError("Existing deployment root is unavailable.")
@@ -291,78 +287,6 @@ if not any(key in entry for entry in old.splitlines()):
             lock.close()
 
 
-def configure_service_inputs(mgmt, stage):
-    # External settings must be real. No secrets go in arguments, Git, reports, or terminal output.
-    from uuid import UUID
-    def safe(value):
-        if not value or any(c in value for c in "\r\n\x00'\\"):
-            raise ValueError("Invalid or unsupported dotenv value; use a real single-line credential.")
-        return value
-    if stage == "bootstrap":
-        print("Provide the real external SMTP settings and choose a Grafana admin password.")
-        smtp_host = input("SMTP hostname: ").strip()
-        smtp_port = "587"  # Existing Terraform egress and both applications use STARTTLS on 587.
-        smtp_user = input("SMTP user: ").strip()
-        smtp_password = getpass.getpass("SMTP password: ")
-        sender = input("SMTP sender address: ").strip()
-        recipient = input("Operations recipient address: ").strip()
-        grafana_password = getpass.getpass("Grafana admin password (at least 12 characters): ")
-        if not re.fullmatch(r"[A-Za-z0-9.-]+", smtp_host) or not smtp_port.isdecimal() or not 1 <= int(smtp_port) <= 65535 or len(grafana_password) < 12:
-            raise ValueError("Invalid SMTP host, port or Grafana password.")
-        if not all(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", e) for e in (sender, recipient)):
-            raise ValueError("Provide real sender and recipient addresses.")
-        shared = {"SMTP_USER": safe(smtp_user), "SMTP_PASSWORD": safe(smtp_password), "SMTP_FROM": safe(sender), "OPS_EMAIL": safe(recipient)}
-        payload = {"monitoring.env": {**shared, "SMTP_HOST": smtp_host+":"+smtp_port, "MONITORING_BIND_IP":"10.72.10.10",
-                                       "GRAFANA_ROOT_URL":"http://monitoring.cs2.internal:3000", "GRAFANA_ADMIN_PASSWORD": safe(grafana_password), "SHUFFLE_WEBHOOK_URL":""},
-                   "shuffle.env": {**shared, "SMTP_HOST":smtp_host, "SMTP_PORT":smtp_port, "SOAR_BIND_IP":"10.72.20.10",
-                                   "SHUFFLE_OPENSEARCH_PASSWORD":"Aa1!"+secrets.token_urlsafe(28), "SHUFFLE_ENCRYPTION_MODIFIER":secrets.token_hex(32),
-                                   "RESPONDER_TOKEN":secrets.token_hex(32), "SHUFFLE_WORKFLOW_ID":"", "SHUFFLE_API_KEY":""}}
-    else:
-        workflow = str(UUID(input("Initialized private Shuffle workflow UUID: ").strip()))
-        hook = input("Actual private Shuffle webhook URL: ").strip()
-        prefix = "http://10.72.20.10:3001/api/v1/hooks/"
-        if not hook.startswith(prefix): raise ValueError("Expected the actual private CS2 webhook URL.")
-        UUID(hook[len(prefix):].removeprefix("webhook_"))
-        token = safe(getpass.getpass("Shuffle API key: "))
-        payload = {"monitoring.env":{"SHUFFLE_WEBHOOK_URL":hook},
-                   "shuffle.env":{"SHUFFLE_WORKFLOW_ID":workflow,"SHUFFLE_API_KEY":token}}
-    remote = r"""
-import json, os, sys, tempfile
-from pathlib import Path
-os.umask(0o077)
-root = Path.home()/'.config'/'innovatech-cs2'
-if not root.is_dir() or root.is_symlink(): raise SystemExit('Existing Management config directory is required')
-mode = sys.argv[1]
-values = json.load(sys.stdin)
-outputs = {}
-for name, data in values.items():
-    if name not in ('monitoring.env','shuffle.env'): raise SystemExit('Invalid target')
-    p = root/name
-    if p.is_symlink() or (p.exists() and (not p.is_file() or p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o077)):
-        raise SystemExit('Unexpected protected settings permissions')
-    if mode == 'bootstrap':
-        if p.exists(): raise SystemExit('Existing service settings preserved; use final mode after initialization')
-        outputs[p] = "# Managed by CS2 protected deployment settings\n" + ''.join(k+"='"+v+"'\n" for k,v in data.items())
-    else:
-        if not p.is_file(): raise SystemExit('Initialize the protected bootstrap settings first')
-        lines = p.read_text().splitlines(); seen = set(); result = []
-        for line in lines:
-            k,sep,v = line.partition('=')
-            if k in data and sep:
-                if k in seen: raise SystemExit('Duplicate setting')
-                seen.add(k); result.append(k+"='"+data[k]+"'")
-            else: result.append(line)
-        result.extend(k+"='"+v+"'" for k,v in data.items() if k not in seen)
-        outputs[p] = '\n'.join(result)+'\n'
-with tempfile.TemporaryDirectory(dir=root) as stage:
-    for p,text in outputs.items(): (Path(stage)/p.name).write_text(text)
-    for p in outputs: os.replace(Path(stage)/p.name,p)
-print('PASS: protected external service settings saved; values not displayed.')
-"""
-    subprocess.run([*mgmt.args, "python3 -c " + shlex.quote(remote) + " " + stage],
-                   input=json.dumps(payload).encode("utf-8"), check=True, timeout=30)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resource-root", type=Path)
@@ -372,12 +296,11 @@ def main():
     parser.add_argument("--gateway-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--gateway-public-key")
     parser.add_argument("--prepare-access", action="store_true")
-    parser.add_argument("--configure-services", choices=("bootstrap", "final"))
     args = parser.parse_args()
-    if args.prepare_access or args.configure_services:
-        if not args.resource_root or args.install_local_peer or args.clients_only or (args.prepare_access and args.configure_services):
+    if args.prepare_access:
+        if not args.resource_root or args.install_local_peer or args.clients_only:
             parser.error("Select one local Management preparation operation with --resource-root.")
-        prepare_management(args.resource_root, args.configure_services)
+        prepare_management(args.resource_root)
         return
     if not args.gateway_ip or not args.gateway_ip.is_global or not WG_KEY.fullmatch(args.gateway_public_key or ""):
         parser.error("Use the verified CS2 public Gateway IPv4 and WireGuard public key.")

@@ -30,6 +30,8 @@ $global:CS2Test.plan = $null
 $global:CS2Test.hosts = @{ gateway = '10.72.0.10'; monitoring = '10.72.10.10'; soar = '10.72.20.10' }
 $global:CS2Test.ids = @{ gateway = 'i-00000000000000001'; monitoring = 'i-00000000000000002'; soar = 'i-00000000000000003' }
 $global:CS2Test.public = '198.51.100.20'
+$global:CS2Test.topic = 'arn:aws:sns:eu-west-1:228755392058:innovatech-cs2-soar-notifications'
+$global:CS2Test.pendingSubscription = $false
 $global:CS2Test.pin = [Convert]::ToBase64String((Get-Cs2Sha256 -Bytes ([Convert]::FromBase64String('AAAA')))).TrimEnd('=')
 
 function Test-Path {
@@ -69,6 +71,12 @@ function aws {
             $instance = @{InstanceId=$id; PrivateIpAddress=$global:CS2Test.hosts[$name]; Tags=@(@{Key='Project';Value='innovatech-cs2'})}
             if ($name -eq 'gateway') { $instance.PublicIpAddress = $global:CS2Test.public }
             $instance | ConvertTo-Json -Depth 4 -Compress
+        }
+        'list-subscriptions-by-topic' {
+            $global:CS2Test.trace.Add('sns-check')
+            if ($args -cnotcontains $global:CS2Test.topic) { throw 'Unexpected SNS topic.' }
+            $arn = if ($global:CS2Test.pendingSubscription) { 'PendingConfirmation' } else { $global:CS2Test.topic + ':04a42640-c677-4cc7-a482-ddbc34b231ac' }
+            @{Subscriptions=@(@{Protocol='email'; Endpoint='dashnotcrash@gmail.com'; Owner='228755392058'; SubscriptionArn=$arn})} | ConvertTo-Json -Depth 4
         }
         'describe-tags' {
             $global:CS2Test.trace.Add('describe-tags')
@@ -208,6 +216,7 @@ try {
             gateway_public_ip=@{value=$global:CS2Test.public}
             private_ipv4=@{value=$global:CS2Test.hosts}
             instance_ids=@{value=$global:CS2Test.ids}
+            notification_topic_arn=@{value=$global:CS2Test.topic}
             test_api_url=@{value='https://example.execute-api.eu-west-1.amazonaws.com/cs2'}
         }
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $statePath
@@ -215,7 +224,12 @@ try {
     & "$repo/scripts/deploy.ps1" -Preflight
     Assert-Trace 'preflight'
     & "$repo/scripts/deploy.ps1"
-    Assert-Trace 'preflight sts archive upload management-deploy api-check remote-cleanup'
+    Assert-Trace 'preflight sts sns-check archive upload management-deploy api-check remote-cleanup'
+    $global:CS2Test.pendingSubscription = $true
+    try { & "$repo/scripts/deploy.ps1"; throw 'Services accepted an unconfirmed subscription.' }
+    catch { if ($_.Exception.Message -notlike '*Confirm the SNS email subscription*') { throw } }
+    Assert-Trace 'preflight sts sns-check'
+    $global:CS2Test.pendingSubscription = $false
     & "$repo/scripts/deploy.ps1" -NetworkOnly
     Assert-Trace 'preflight sts archive upload management-network api-check remote-cleanup'
     & "$repo/scripts/deploy.ps1" -BootstrapSoar

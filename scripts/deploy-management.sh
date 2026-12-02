@@ -93,61 +93,11 @@ if [[ $mode == prepare-peer ]]; then
   exit
 fi
 validate_inputs() {
-  local inputs=("$cfg/hosts.yml" "$cfg/shuffle.env" "$ec2_key")
-  if [[ $mode == deploy || $mode == preflight ]]; then inputs+=("$cfg/monitoring.env"); fi
-  for input in "${inputs[@]}"; do
+  local input
+  for input in "$cfg/hosts.yml" "$ec2_key"; do
     [[ -f "$input" && ! -L "$input" && -r "$input" ]] || { echo "Missing protected Management VM input: $input" >&2; exit 1; }
-    [[ $(stat -c %a -- "$input") == 600 ]] || { echo "Expected mode 0600: $input" >&2; exit 1; }
+    [[ $(stat -c '%a:%u' -- "$input") == "600:$(id -u)" ]] || { echo "Expected a user-owned input with mode 0600: $input" >&2; exit 1; }
   done
-  python3 - "$cfg" "$mode" <<'PY'
-from pathlib import Path
-import re
-import sys
-from uuid import UUID
-
-root = Path(sys.argv[1])
-
-def read(name, required):
-    values = {}
-    for line in (root / name).read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        key, sep, value = line.partition("=")
-        if not sep or not re.fullmatch(r"[A-Z_][A-Z_0-9]*", key) or key in values:
-            raise SystemExit(f"{name}: malformed or duplicate setting.")
-        values[key] = value.strip().strip("\"'")
-    for key in required:
-        value = values.get(key, "")
-        if not value or value.upper().startswith("REPLACE") or value.lower().endswith(".invalid"):
-            raise SystemExit(f"{name}: missing protected setting {key}.")
-    return values
-
-smtp = ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "OPS_EMAIL")
-complete = sys.argv[2] in {"deploy", "preflight"}
-monitoring = read("monitoring.env", (*smtp, "GRAFANA_ADMIN_PASSWORD", "SHUFFLE_WEBHOOK_URL")) if complete else {}
-shuffle = read("shuffle.env", (*smtp, "SHUFFLE_OPENSEARCH_PASSWORD", "SHUFFLE_ENCRYPTION_MODIFIER",
-                             "RESPONDER_TOKEN", *(("SHUFFLE_WORKFLOW_ID", "SHUFFLE_API_KEY") if complete else ())))
-if monitoring.get("MONITORING_BIND_IP", "10.72.10.10") != "10.72.10.10" or shuffle.get("SOAR_BIND_IP", "10.72.20.10") != "10.72.20.10":
-    raise SystemExit("Service binding must match the CS2 private interfaces.")
-smtp_host = re.fullmatch(r"[A-Za-z0-9_.-]+:([0-9]+)", monitoring.get("SMTP_HOST", "localhost:587"))
-port = shuffle.get("SMTP_PORT", "587")
-if (not smtp_host or not 1 <= int(smtp_host[1]) <= 65535 or not re.fullmatch(r"[A-Za-z0-9_.-]+", shuffle["SMTP_HOST"])
-        or not port.isdecimal() or not 1 <= int(port) <= 65535):
-    raise SystemExit("Configure the STARTTLS host and port for both services.")
-if not re.fullmatch(r"[0-9A-Fa-f]{64}", shuffle["RESPONDER_TOKEN"]):
-    raise SystemExit("The responder token must be a protected 32-byte hexadecimal value.")
-if not complete:
-    raise SystemExit(0)
-url = monitoring["SHUFFLE_WEBHOOK_URL"]
-prefix = "http://10.72.20.10:3001/api/v1/hooks/"
-try:
-    if not url.startswith(prefix):
-        raise ValueError
-    UUID(url[len(prefix):].removeprefix("webhook_"))
-    UUID(shuffle["SHUFFLE_WORKFLOW_ID"])
-except ValueError:
-    raise SystemExit("Use the configured private Shuffle webhook and workflow UUIDs.") from None
-PY
 }
 case $mode in
   preflight|preflight-bootstrap)
@@ -207,6 +157,10 @@ PY
 )
 [[ ${#targets[@]} == 4 ]] || exit 1
 gateway_public=${targets[3]}
+if [[ $mode != network ]]; then
+  topic=$(python3 -c 'import json; print(json.load(open("ec2.json"))["notification_topic_arn"])')
+  python3 "$release/shuffle/workflows/build_import.py" --initialize "$cfg" "$topic"
+fi
 
 pin_host() {
   local endpoint=$1 expected=$2 key fingerprint
@@ -260,26 +214,17 @@ if [[ $mode == network ]]; then
   printf 'Private VPN, SSH, Ansible and DNS verified.\n'
   exit
 fi
+shuffle_config_before=$(sha256sum "$cfg/shuffle.env")
 ansible "$release/ansible/playbooks/stacks.yml" "${overlay[@]}" -l soar \
   -e "cs2_stack_env_dir=$cfg"
+python3 "$release/shuffle/workflows/build_import.py" --reconcile "$cfg"
+if [[ $(sha256sum "$cfg/shuffle.env") != "$shuffle_config_before" ]]; then
+  ansible "$release/ansible/playbooks/stacks.yml" "${overlay[@]}" -l soar \
+    -e "cs2_stack_env_dir=$cfg"
+fi
 if [[ $mode == bootstrap-soar ]]; then
-  for attempt in {1..30}; do
-    if curl -fsS --noproxy '*' --max-time 8 'http://10.72.20.10:3001/api/v1/checkusers' >/dev/null; then break; fi
-    [[ $attempt != 30 ]] || { echo 'Private Shuffle bootstrap endpoint failed readiness.' >&2; exit 1; }
-    sleep 5
-  done
-  printf 'Private Shuffle bootstrap endpoint is reachable.\n'
   exit
 fi
-for attempt in {1..20}; do
-  if curl -fsS --max-time 8 'http://10.72.20.10:3001/api/v1/checkusers' |
-    python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(0 if data.get("success") and data.get("reason") == "redirect" else 1)' 2>/dev/null; then
-    break
-  fi
-  [[ $attempt != 20 ]] || { echo 'Shuffle is not initialized or ready.' >&2; exit 1; }
-  sleep 5
-done
-python3 "$release/shuffle/workflows/build_import.py" --reconcile "$cfg"
 ansible "$release/ansible/playbooks/stacks.yml" "${overlay[@]}" -l monitoring \
   -e "cs2_stack_env_dir=$cfg"
 ansible "$release/ansible/playbooks/bootstrap.yml" "${overlay[@]}" -l gateway,monitoring,soar

@@ -15,6 +15,8 @@ $region = 'eu-west-1'
 $role = 'innovatech-cs2-github-deploy'
 $managedName = "$role-read"
 $managedArn = "arn:aws:iam::${account}:policy/$managedName"
+$notificationBoundary = 'innovatech-cs2-soar-sns-boundary'
+$notificationBoundaryArn = "arn:aws:iam::${account}:policy/$notificationBoundary"
 $policyDir = Join-Path $PSScriptRoot '../terraform/policies'
 $read = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $policyDir 'github-deploy-read.json') | ConvertFrom-Cs2Json -AsHashtable
 $write = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $policyDir 'github-deploy.json') | ConvertFrom-Cs2Json -AsHashtable
@@ -55,7 +57,7 @@ function Merge-Cs2InlinePolicy {
 $readJson = ConvertTo-Cs2PolicyJson $read
 $inlineJson = ConvertTo-Cs2PolicyJson $write
 $fallbackJson = ConvertTo-Cs2PolicyJson @{ Version = '2012-10-17'; Statement = @(Merge-Cs2InlinePolicy) }
-if ($readJson.Length -gt 6144 -or $inlineJson.Length -gt 10240 -or $fallbackJson.Length -gt 10240) {
+if ($readJson.Length -gt 6144 -or $inlineJson.Length -gt 10240 -or ($Mode -ceq 'Inline' -and $fallbackJson.Length -gt 10240)) {
     throw "Policy capacity exceeded. Managed read: $($readJson.Length); inline write: $($inlineJson.Length); inline fallback: $($fallbackJson.Length)."
 }
 if ($Mode -ceq 'Inline') { $inlineJson = $fallbackJson }
@@ -81,7 +83,7 @@ function Invoke-Cs2BootstrapAws([string[]]$Arguments, [switch]$AllowMissing) {
 }
 
 $identity = Invoke-Cs2BootstrapAws @('sts','get-caller-identity')
-if ($identity.Account -cne $account -or $identity.Arn -cmatch '^arn:aws:(sts|iam)::228755392058:(assumed-role|role)/innovatech-cs2-(github-deploy|block-ip|event-processor|unblock-ip|scheduler)(/|$)') {
+if ($identity.Account -cne $account -or $identity.Arn -cmatch '^arn:aws:(sts|iam)::228755392058:(assumed-role|role)/innovatech-cs2-(github-deploy|block-ip|event-processor|unblock-ip|scheduler|soar-sns)(/|$)') {
     throw 'Use an independently authorized identity in the CS2 account.'
 }
 Write-Host "Bootstrap principal: $($identity.Arn)"
@@ -101,6 +103,22 @@ if ($inlineJson.Length + $otherSize -gt 10240) { throw 'The role would exceed th
 
 $file = New-TemporaryFile
 try {
+    $boundaryPath = Join-Path $policyDir 'soar-sns-boundary.json'
+    $boundary = Invoke-Cs2BootstrapAws @('iam','get-policy','--policy-arn',$notificationBoundaryArn) -AllowMissing
+    if (!$boundary) {
+        $null = Invoke-Cs2BootstrapAws @('iam','create-policy','--policy-name',$notificationBoundary,
+            '--policy-document',"file://$((Resolve-Path -LiteralPath $boundaryPath).Path)")
+    } else {
+        $version = Invoke-Cs2BootstrapAws @('iam','get-policy-version','--policy-arn',$notificationBoundaryArn,
+            '--version-id',$boundary.Policy.DefaultVersionId)
+        $document = $version.PolicyVersion.Document
+        $statement = @($document.Statement)
+        if ($document.Version -cne '2012-10-17' -or $statement.Count -ne 1 -or $statement[0].Count -ne 3 -or
+            $statement[0].Effect -cne 'Allow' -or $statement[0].Action -cne 'sns:Publish' -or
+            $statement[0].Resource -cne "arn:aws:sns:${region}:${account}:innovatech-cs2-soar-notifications") {
+            throw 'The existing SOAR SNS permissions boundary does not match the reviewed policy.'
+        }
+    }
     if ($Mode -ceq 'Managed') {
         $policy = Invoke-Cs2BootstrapAws @('iam','get-policy','--policy-arn',$managedArn) -AllowMissing
         $attached = $false

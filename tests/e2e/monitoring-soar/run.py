@@ -233,9 +233,15 @@ def shuffle_execution(mgmt, workflow, marker, *, complete):
                     continue
                 reply = json_object(result.get("result"))
                 if str(reply.get("status")) == "200":
-                    status = json_object(reply.get("body")).get("incidents", {}).get(incident)
-                    if status == "sent":
-                        return {**proof, "response_status": 200, "notification": status}
+                    response = json_object(reply.get("body"))
+                    status = response.get("incidents", {}).get(incident)
+                    message_id = response.get("sns_message_ids", {}).get(incident)
+                    if status == "sent" and message_id:
+                        try:
+                            message_id = str(UUID(message_id))
+                        except (ValueError, TypeError, AttributeError) as exc:
+                            raise Mismatch("The responder returned an invalid SNS MessageId.") from exc
+                        return {**proof, "response_status": 200, "sns_message_id": message_id}
     return None
 
 
@@ -279,10 +285,11 @@ def verify_controlled_alert(run, mgmt, cfg, names):
         run.result(12, "NOT VERIFIED", str(exc), clock)
     else:
         run.save("shuffle.json", [*run.evidence["shuffle.json"]["records"], proof])
-        run.save("notifications.json", [{"incident_id": proof["incident_id"], "provider_accepted": True}])
+        run.save("notifications.json", [{"incident_id": proof["incident_id"],
+                                         "sns_message_id": proof["sns_message_id"], "provider_accepted": True}])
         run.save("incidents.json", [{"incident_id": proof["incident_id"], "execution_id": proof["execution_id"]}])
         run.result(12, "PASS", "Shuffle's matching responder action completed.", clock)
-        run.result(13, "PASS", "The responder recorded SMTP acceptance for the matched incident.", clock)
+        run.result(13, "PASS", "The responder recorded an SNS MessageId for the matched incident.", clock)
         run.result(14, "PASS", "The persisted incident ID matched the alert and execution.", clock)
 
 
@@ -362,7 +369,7 @@ def collect(run, settings, guests, aws):
         operational_evidence("shuffle.json", '{__name__=~"cs2_shuffle_execution_api_up|cs2_shuffle_recent_executions"}',
                              "Responder API integration observations and aggregate counts do not identify a run.")
         operational_evidence("incidents.json", "cs2_soar_incidents", "Aggregate responder counts do not identify an incident.")
-        run.save("notifications.json", [], "No incident-specific SMTP acceptance or recipient evidence was obtained.")
+        run.save("notifications.json", [], "No incident-specific SNS acceptance or recipient evidence was obtained.")
     run.save("timeline.json", [{"step": row["id"], "status": row["status"], "duration_seconds": row["duration_seconds"],
                                 "observed_utc": row.get("observed_utc")} for row in run.results[:-1]])
     if all(row["status"] == "PASS" for row in run.results[:-1]):

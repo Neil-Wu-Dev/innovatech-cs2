@@ -7,6 +7,34 @@
     release_root: /opt/innovatech-cs2
     compose_dir: "{{ release_root }}/{{ cs2_stack }}/{{ 'docker' if cs2_stack == 'monitoring' else 'deployment' }}"
   tasks:
+    - name: Request the IMDSv2 token for the notification runtime profile
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/api/token
+        method: PUT
+        headers:
+          X-aws-ec2-metadata-token-ttl-seconds: "60"
+        use_proxy: false
+        follow_redirects: none
+        return_content: true
+        timeout: 5
+      register: cs2_metadata_token
+      no_log: true
+      when: cs2_stack == 'shuffle' and not (cs2_stage_only | default(false) | bool)
+    - name: Verify the project notification role is available before starting containers
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/meta-data/iam/security-credentials/
+        headers:
+          X-aws-ec2-metadata-token: "{{ cs2_metadata_token.content }}"
+        use_proxy: false
+        follow_redirects: none
+        return_content: true
+        timeout: 5
+      register: cs2_metadata_role
+      until: cs2_metadata_role.status == 200 and cs2_metadata_role.content | trim == 'innovatech-cs2-soar-sns'
+      retries: 12
+      delay: 5
+      no_log: true
+      when: cs2_stack == 'shuffle' and not (cs2_stage_only | default(false) | bool)
     - name: Install Docker, Compose and rsync on Ubuntu
       ansible.builtin.apt:
         name: [docker.io, docker-compose-v2, rsync]
