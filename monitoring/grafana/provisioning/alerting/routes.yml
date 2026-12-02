@@ -11,16 +11,16 @@ contactPoints:
           http_method: POST
           username: cs2-grafana
           password: $CS2_SHUFFLE_WEBHOOK_PASSWORD
+muteTimes:
   - orgId: 1
-    name: cs2-operations
-    receivers:
-      - uid: cs2-operations-email
-        type: email
-        settings:
-          addresses: $CS2_OPS_EMAIL
+    name: cs2-dashboard-only
+    time_intervals:
+      - times:
+          - start_time: '00:00'
+            end_time: '24:00'
 policies:
   - orgId: 1
-    receiver: cs2-operations
+    receiver: cs2-shuffle
     group_by: [alertname, host]
     group_wait: 10s
     group_interval: 1m
@@ -28,4 +28,5 @@ policies:
     routes:
       - receiver: cs2-shuffle
         object_matchers:
-          - [route, '=', shuffle]
+          - [route, '!=', shuffle]
+        mute_time_intervals: [cs2-dashboard-only]

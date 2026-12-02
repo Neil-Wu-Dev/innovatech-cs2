@@ -84,16 +84,12 @@ services:
     restart: unless-stopped
   responder:
     build: ../storage
-    # Share the host's network namespace for IMDSv2 without raising its hop limit.
-    network_mode: host
     environment:
       RESPONDER_TOKEN: ${RESPONDER_TOKEN:?Set responder token}
-      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:?Set notification topic ARN}
-      SOAR_BIND_IP: ${SOAR_BIND_IP:-10.72.20.10}
       SHUFFLE_WORKFLOW_ID: ${SHUFFLE_WORKFLOW_ID:-}
       SHUFFLE_API_KEY: ${SHUFFLE_API_KEY:-}
-      SHUFFLE_API_BASE: http://10.72.20.10:3001
-      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: "true"
+      SHUFFLE_API_BASE: http://shuffle-backend:5001
+    ports: ["${SOAR_BIND_IP:-10.72.20.10}:9080:9080"]
     volumes:
       - incidents:/data
     read_only: true

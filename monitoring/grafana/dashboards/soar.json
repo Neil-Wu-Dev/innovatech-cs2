@@ -135,7 +135,7 @@
     },
     {
       "id": 4,
-      "title": "Persisted incidents by email status",
+      "title": "Persisted security incidents",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -175,7 +175,7 @@
     },
     {
       "id": 5,
-      "title": "Response attempts by outcome (cumulative)",
+      "title": "Incident recording failures (cumulative)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -190,8 +190,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "cs2_soar_delivery_attempts_total",
-          "legendFormat": "{{result}}",
+          "expr": "cs2_soar_record_failures_total",
+          "legendFormat": "Write failures",
           "datasource": {
             "type": "prometheus",
             "uid": "cs2-prom"

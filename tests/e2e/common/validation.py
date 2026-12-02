@@ -321,7 +321,7 @@ def execute(module, title, labels, files, collect, argv=None, *, manage_vms=Fals
         modes.add_argument("--start-vms", action="store_true",
                            help="Start the three bound guests and shut them down after the run. This is the default.")
     if module == "monitoring-soar-e2e":
-        parser.add_argument("--controlled-alert", action="store_true", help="Authorize the run-correlated controlled alert and real configured notification.")
+        parser.add_argument("--controlled-alert", action="store_true", help="Authorize the run-correlated controlled alert and incident recording.")
         parser.add_argument("--observe-dashboard", action="store_true",
                            help="Open the live Grafana dashboard and record operator-observed rendering.")
     args = parser.parse_args(argv)

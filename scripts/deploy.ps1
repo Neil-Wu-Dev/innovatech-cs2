@@ -145,23 +145,6 @@ try {
     }
     & (Join-Path $PSScriptRoot 'check-plan.ps1') -StatePath $state
     $outputs = (Get-Content -Encoding UTF8 -Raw -LiteralPath $state | ConvertFrom-Cs2Json -AsHashtable)['outputs']
-    if (!$NetworkOnly) {
-        $notificationTopic = if ($outputs.Contains('notification_topic_arn')) { $outputs['notification_topic_arn']['value'] }
-        if ($notificationTopic -cne "arn:aws:sns:${region}:${account}:innovatech-cs2-soar-notifications") {
-            throw 'Deploy the reviewed SNS Terraform changes before running the service stages.'
-        }
-        if (!$BootstrapSoar) {
-            $subscriptions = (Invoke-Native aws @('sns','list-subscriptions-by-topic','--region',$region,
-                '--topic-arn',$notificationTopic,'--output','json') | ConvertFrom-Cs2Json -AsHashtable)['Subscriptions']
-            if ($subscriptions.Count -ne 1 -or $subscriptions[0]['Protocol'] -cne 'email' -or
-                $subscriptions[0]['Endpoint'] -cne 'dashnotcrash@gmail.com' -or $subscriptions[0]['Owner'] -cne $account) {
-                throw 'Expected exactly the Terraform-managed email subscription on the CS2 SNS topic.'
-            }
-            if ($subscriptions[0]['SubscriptionArn'] -cnotmatch ('^' + [regex]::Escape($notificationTopic) + ':[0-9a-f-]{36}$')) {
-                throw 'Confirm the SNS email subscription before running the services stage.'
-            }
-        }
-    }
     $cloudKeys = (Invoke-Native aws @('ec2','describe-key-pairs','--region',$region,
         '--key-names','innovatech-cs2-ssh','--include-public-key','--output','json') |
         ConvertFrom-Cs2Json -AsHashtable)['KeyPairs']
@@ -218,11 +201,7 @@ try {
     $manifest = Join-Path $runDir 'ec2.json'
     Invoke-Native git @('-C',$repo,'archive','--format=tar.gz',"--output=$archive",$commit,
         'ansible','dns','monitoring','shuffle','wireguard','tests/e2e/private-health.sh','tests/e2e/network/configure-vpn.py','scripts/deploy-management.sh','scripts/prepare-management.sh')
-    $manifestData = @{gateway_public_ip = $publicIp; hosts = $instances}
-    if (!$NetworkOnly) {
-        $manifestData['notification_topic_arn'] = $notificationTopic
-    }
-    $manifestJson = $manifestData | ConvertTo-Json -Depth 8
+    $manifestJson = @{gateway_public_ip = $publicIp; hosts = $instances} | ConvertTo-Json -Depth 8
     [IO.File]::WriteAllText($manifest, $manifestJson, [Text.UTF8Encoding]::new($false))
     $remoteDir = (Invoke-Native ssh @('-F',$sshConfig,'cs2-management','mktemp -d /tmp/innovatech-cs2.XXXXXXXXXX')).Trim()
     if ($remoteDir -cnotmatch '^/tmp/innovatech-cs2\.[A-Za-z0-9]{10}$') { throw 'Unexpected Management staging path.' }

@@ -49,7 +49,7 @@ The independent archives are under `test-artifacts/waf-e2e`, `test-artifacts/net
 
 The network module checks AWS instances, the Management VPN path, active Gateway routes, private readiness endpoints, and three Ubuntu 24.04 guest identities. Ansible must reach both clients over WireGuard. The public-side verification uses the verified CS2 Gateway's public address and only the four configured private service ports. It runs from the Windows hypervisor host's physical network interface and requires successful TCP 22 as a positive control before interpreting denials. The monitoring module checks Alloy service state and configuration digests, fresh host metrics, recent guest logs, and live Grafana data when an approved read path is available. Grafana rendering requires a separate UI observation.
 
-The Ubuntu clients use the Linux Alloy input for SSH journal messages. Existing security fixtures can trigger actual alerts and notifications. The runner records observable alerts and responder metrics. An isolated correlated event source and incident-level access are required to verify delivery, execution, notification, and incident recording.
+The Ubuntu clients use the Linux Alloy input for SSH journal messages. Existing security fixtures can trigger actual alerts and incident recording. The runner records observable alerts and responder metrics. An isolated correlated event source and incident-level access are required to verify delivery, execution, and incident recording.
 
 Offline regression commands:
 

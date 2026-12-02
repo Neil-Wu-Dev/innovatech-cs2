@@ -24,12 +24,11 @@ provider "aws" {
 }
 
 module "network" {
-  source                    = "../../modules/network"
-  admin_cidr                = var.admin_ipv4_cidr
-  vpn_sources               = var.vpn_client_ipv4_cidrs
-  ssh_key                   = var.ssh_public_key
-  az                        = var.availability_zone
-  notification_boundary_arn = "arn:aws:iam::${var.aws_account_id}:policy/innovatech-cs2-soar-sns-boundary"
+  source      = "../../modules/network"
+  admin_cidr  = var.admin_ipv4_cidr
+  vpn_sources = var.vpn_client_ipv4_cidrs
+  ssh_key     = var.ssh_public_key
+  az          = var.availability_zone
 }
 
 module "a1" {
@@ -47,9 +46,6 @@ output "private_ipv4" {
 }
 output "instance_ids" {
   value = module.network.instance_ids
-}
-output "notification_topic_arn" {
-  value = module.network.notification_topic_arn
 }
 output "test_api_url" {
   value = module.a1.api_url

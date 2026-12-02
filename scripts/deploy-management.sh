@@ -158,8 +158,7 @@ PY
 [[ ${#targets[@]} == 4 ]] || exit 1
 gateway_public=${targets[3]}
 if [[ $mode != network ]]; then
-  topic=$(python3 -c 'import json; print(json.load(open("ec2.json"))["notification_topic_arn"])')
-  python3 "$release/shuffle/workflows/build_import.py" --initialize "$cfg" "$topic"
+  python3 "$release/shuffle/workflows/build_import.py" --initialize "$cfg"
 fi
 
 pin_host() {

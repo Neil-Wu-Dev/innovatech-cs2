@@ -153,7 +153,6 @@ resource "aws_instance" "host" {
   source_dest_check           = each.key != "gateway"
   vpc_security_group_ids      = [aws_security_group.host[each.key].id]
   key_name                    = aws_key_pair.this.key_name
-  iam_instance_profile        = each.key == "soar" ? aws_iam_instance_profile.soar.name : null
   user_data                   = each.key == "gateway" ? file("${path.module}/gateway-bootstrap.sh") : null
   metadata_options {
     http_tokens = "required"

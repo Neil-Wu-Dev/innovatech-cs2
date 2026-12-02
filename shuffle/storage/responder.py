@@ -1,4 +1,4 @@
-"""Store accepted Shuffle alerts and publish administrator notifications to SNS."""
+"""Validate Shuffle alerts and persist security incidents."""
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -11,18 +11,12 @@ from pathlib import Path
 import re
 import threading
 from urllib.request import Request, urlopen
-from uuid import UUID
 
 LOG = logging.getLogger("cs2.responder")
-MAX_ATTEMPTS = 4
 ROUTES = {
     ("windows_failed_login", "windows_security", "high"): "Windows security log",
     ("ssh_failed_login", "linux_ssh", "high"): "SSH authentication",
 }
-
-
-class NotificationError(RuntimeError):
-    pass
 
 
 def normalized(alert):
@@ -64,34 +58,15 @@ def now():
 
 
 class Actions:
-    def __init__(self, directory, deliver):
+    def __init__(self, directory):
         self.directory = directory
-        self.deliver = deliver
         self.lock = threading.Lock()
+        self.write_failures = 0
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def records(self):
         for path in self.directory.glob("*.json"):
             yield path, json.loads(path.read_text(encoding="utf-8"))
-
-    def attempt(self, path, incident):
-        if incident["status"] == "sent" or len(incident["attempts"]) >= MAX_ATTEMPTS:
-            return
-        attempt = {"at": now()}
-        try:
-            message_id = self.deliver(incident)
-            if not isinstance(message_id, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", message_id):
-                raise NotificationError("SNS returned no message ID")
-        except (NotificationError, OSError) as exc:
-            attempt.update(result="failed", error=type(exc).__name__)
-            incident["status"] = "failed"
-            LOG.warning("SNS publish failed incident=%s error=%s", incident["id"], type(exc).__name__)
-        else:
-            attempt.update(result="success", sns_message_id=message_id)
-            incident["status"] = "sent"
-            LOG.info("SNS accepted incident=%s message_id=%s", incident["id"], message_id)
-        incident["attempts"].append(attempt)
-        save(path, incident)
 
     def receive(self, payload):
         alerts = payload["alerts"]
@@ -102,64 +77,16 @@ class Actions:
         with self.lock:
             for incident in incidents:
                 path = self.directory / (incident["id"] + ".json")
-                if path.is_file():
-                    incident = json.loads(path.read_text(encoding="utf-8"))
-                else:
-                    incident.update(status="pending", recorded_at=now(), attempts=[])
+                if not path.is_file():
+                    incident.update(status="recorded", recorded_at=now())
                     save(path, incident)
-                if incident["status"] == "pending":
-                    self.attempt(path, incident)
-                outcomes[incident["id"]] = incident["status"]
+                else:
+                    stored = json.loads(path.read_text(encoding="utf-8"))
+                    if any(stored.get(field) != incident[field] for field in
+                           ("id", "host", "event_type", "source", "starts_at")) or not stored.get("recorded_at"):
+                        raise OSError("Existing incident does not match the alert")
+                outcomes[incident["id"]] = "recorded"
         return outcomes
-
-    def retry_pending(self):
-        # Release the lock between records so a backlog cannot block new webhooks.
-        for path, record in self.records():
-            if record["status"] != "sent":
-                with self.lock:
-                    self.attempt(path, json.loads(path.read_text(encoding="utf-8")))
-
-    def message_ids(self, outcomes):
-        accepted = {}
-        for incident_id, status in outcomes.items():
-            if status == "sent":
-                record = json.loads((self.directory / (incident_id + ".json")).read_text(encoding="utf-8"))
-                for attempt in reversed(record["attempts"]):
-                    if attempt.get("sns_message_id"):
-                        accepted[incident_id] = attempt["sns_message_id"]
-                        break
-        return accepted
-
-
-def sns_delivery(settings):
-    import boto3
-    from botocore.config import Config
-    from botocore.exceptions import BotoCoreError, ClientError
-
-    topic = settings["SNS_TOPIC_ARN"]
-    if not re.fullmatch(r"arn:aws:sns:eu-west-1:228755392058:innovatech-cs2-soar-notifications", topic):
-        raise ValueError("Unexpected CS2 notification topic")
-    client = None
-
-    def deliver(record):
-        nonlocal client
-        subject = f"[CS2 {record['severity']}] {record['route']} on {record['host']}"[:99]
-        message = "\n".join(f"{key}: {record[key]}" for key in
-                            ("id", "host", "event_type", "source", "severity", "starts_at"))
-        try:
-            if client is None:
-                session = boto3.Session(region_name="eu-west-1")
-                credentials = session.get_credentials()
-                if credentials is None or credentials.method != "iam-role":
-                    raise NotificationError("Expected the EC2 instance profile credentials")
-                client = session.client("sns", config=Config(
-                    connect_timeout=3, read_timeout=8, retries={"total_max_attempts": 1}))
-            result = client.publish(TopicArn=topic, Subject=subject, Message=message)
-            return str(UUID(result["MessageId"]))
-        except (BotoCoreError, ClientError, KeyError, ValueError) as error:
-            raise NotificationError("SNS did not confirm the publish") from error
-    return deliver
-
 
 def shuffle_status(settings):
     workflow = settings.get("SHUFFLE_WORKFLOW_ID", "")
@@ -179,16 +106,10 @@ def shuffle_status(settings):
 
 
 def metrics(actions, settings):
-    statuses, attempts = Counter(), Counter()
-    for _, record in actions.records():
-        statuses[record["status"]] += 1
-        attempts.update(entry["result"] for entry in record["attempts"])
-    lines = ["# TYPE cs2_soar_incidents gauge"]
-    for status in ("pending", "sent", "failed"):
-        lines.append(f'cs2_soar_incidents{{status="{status}"}} {statuses[status]}')
-    lines.append("# TYPE cs2_soar_delivery_attempts_total counter")
-    for result in ("success", "failed"):
-        lines.append(f'cs2_soar_delivery_attempts_total{{result="{result}"}} {attempts[result]}')
+    recorded = sum(1 for _, record in actions.records() if record.get("recorded_at"))
+    lines = ["# TYPE cs2_soar_incidents gauge", f'cs2_soar_incidents{{status="recorded"}} {recorded}',
+             "# TYPE cs2_soar_record_failures_total counter",
+             f"cs2_soar_record_failures_total {actions.write_failures}"]
     try:
         counts = shuffle_status(settings)
     except (OSError, KeyError, ValueError, TypeError) as exc:
@@ -224,10 +145,11 @@ def make_handler(actions, settings):
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
                 return self.reply(400, b'{"error":"invalid alert payload"}')
             except OSError:
+                with actions.lock:
+                    actions.write_failures += 1
                 LOG.exception("Could not persist incident")
                 return self.reply(500, b'{"error":"incident write failed"}')
-            code = 502 if "failed" in result.values() else 200
-            self.reply(code, json.dumps({"incidents": result, "sns_message_ids": actions.message_ids(result)}).encode())
+            self.reply(200, json.dumps({"incidents": result}).encode())
 
         def do_GET(self):
             if self.path == "/metrics":
@@ -236,26 +158,13 @@ def make_handler(actions, settings):
     return Handler
 
 
-def retry_loop(actions, interval):
-    while not interval.wait(60):
-        try:
-            actions.retry_pending()
-        except (OSError, ValueError, KeyError):
-            LOG.exception("Unable to replay pending responses")
-
-
 def main():
     logging.basicConfig(level=logging.INFO)
     settings = os.environ
     if len(settings["RESPONDER_TOKEN"]) < 32:
         raise ValueError("RESPONDER_TOKEN must contain at least 32 characters")
-    actions = Actions(Path("/data"), sns_delivery(settings))
-    stopped = threading.Event()
-    threading.Thread(target=retry_loop, args=(actions, stopped), daemon=True).start()
-    try:
-        ThreadingHTTPServer((settings["SOAR_BIND_IP"], 9080), make_handler(actions, settings)).serve_forever()
-    finally:
-        stopped.set()
+    actions = Actions(Path("/data"))
+    ThreadingHTTPServer(("0.0.0.0", 9080), make_handler(actions, settings)).serve_forever()
 
 
 if __name__ == "__main__":

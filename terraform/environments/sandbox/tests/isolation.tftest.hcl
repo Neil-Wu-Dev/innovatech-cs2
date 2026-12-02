@@ -48,11 +48,10 @@ run "gateway_eip_keeps_the_existing_interface" {
   }
 
   variables {
-    az                        = "eu-central-1a"
-    admin_cidr                = "192.0.2.10/32"
-    vpn_sources               = ["192.0.2.11/32"]
-    ssh_key                   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC343hc2MW3diweVHM2xJF1RHE9sbvZCrUf4vqXLpXd1 cs2-test"
-    notification_boundary_arn = "arn:aws:iam::123456789012:policy/innovatech-cs2-soar-sns-boundary"
+    az          = "eu-central-1a"
+    admin_cidr  = "192.0.2.10/32"
+    vpn_sources = ["192.0.2.11/32"]
+    ssh_key     = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC343hc2MW3diweVHM2xJF1RHE9sbvZCrUf4vqXLpXd1 cs2-test"
   }
 
   override_resource {
@@ -93,15 +92,5 @@ run "gateway_eip_keeps_the_existing_interface" {
       ])
     )
     error_message = "The EIP and the four NAT and VPN routes must continue to use the Gateway and its existing interface."
-  }
-
-  assert {
-    condition = (
-      aws_instance.host["soar"].iam_instance_profile == "innovatech-cs2-soar-sns" &&
-      aws_sns_topic_subscription.soar.endpoint == "dashnotcrash@gmail.com" &&
-      aws_sns_topic_subscription.soar.protocol == "email" &&
-      jsondecode(aws_iam_role.soar.assume_role_policy).Statement[0].Principal.Service == "ec2.amazonaws.com"
-    )
-    error_message = "SOAR must use the EC2 SNS profile and the approved email endpoint."
   }
 }

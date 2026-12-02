@@ -18,9 +18,10 @@ from uuid import UUID, uuid4
 WORKFLOW = "CS2 Login Incident Response"
 API = "http://10.72.20.10:3001/api/v1"
 WEBHOOK = API + "/hooks/webhook_"
-TOPIC = re.compile(r"arn:aws:sns:eu-west-1:228755392058:innovatech-cs2-soar-notifications")
 MARKER = "# Managed by CS2 protected deployment settings\n"
 HOOK_USER = "cs2-grafana"
+ACTION_LABEL = "Record security incident"
+DESCRIPTION = "Validates the event type, source and severity and persists the incident in the private CS2 responder."
 
 
 def responder_action(actions, token):
@@ -49,12 +50,11 @@ def responder_action(actions, token):
 def build(seed):
     node = responder_action(deepcopy(seed["actions"]), "CS2_CHANGE_ON_IMPORT")
     action_id = str(uuid4())
-    node.update(id=action_id, label="Create incident and notify", isStartNode=True,
+    node.update(id=action_id, label=ACTION_LABEL, isStartNode=True,
                 authentication_id="")
     return {
         "id": str(uuid4()), "name": WORKFLOW,
-        "description": "Validates the event type, source and severity, persists the incident, "
-                       "and delivers administrator email via the private CS2 responder.",
+        "description": DESCRIPTION,
         "sharing": "private", "is_valid": True, "start": action_id,
         "actions": [node], "branches": [], "triggers": [], "workflow_variables": [],
     }
@@ -101,9 +101,7 @@ def write_settings(path, values):
             temporary.unlink(missing_ok=True)
 
 
-def initialize(config, topic):
-    if not TOPIC.fullmatch(topic):
-        raise ValueError("Apply the reviewed notification resources before deploying services")
+def initialize(config):
     config.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = config.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -130,12 +128,11 @@ def initialize(config, topic):
             if not value or value.upper().startswith("REPLACE"):
                 raise ValueError(f"Existing settings require a valid {field}")
     for key in list(shuffle):
-        if key.startswith("SMTP_") or key == "OPS_EMAIL":
+        if key.startswith("SMTP_") or key in {"OPS_EMAIL", "SNS_TOPIC_ARN"}:
             del shuffle[key]
-    if shuffle.setdefault("SNS_TOPIC_ARN", topic) != topic:
-        raise ValueError("Protected SNS topic differs from the Terraform output")
-    if all(monitoring.get(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "OPS_EMAIL")):
-        monitoring.setdefault("GRAFANA_SMTP_ENABLED", "true")
+    for key in list(monitoring):
+        if key.startswith("SMTP_") or key in {"OPS_EMAIL", "GRAFANA_SMTP_ENABLED", "SNS_TOPIC_ARN"}:
+            del monitoring[key]
     if (shuffle.get("SOAR_BIND_IP", "10.72.20.10") != "10.72.20.10"
             or monitoring.get("MONITORING_BIND_IP", "10.72.10.10") != "10.72.10.10"):
         raise ValueError("Service binding must match the CS2 private interfaces")
@@ -218,7 +215,8 @@ def reconcile(config, request=None):
     node = responder_action(updated["actions"], token)
     if updated.get("start") != node.get("id"):
         raise ValueError("The CS2 workflow start node did not match the responder action")
-    node["label"] = "Create incident and notify"
+    node["label"] = ACTION_LABEL
+    updated["description"] = DESCRIPTION
     triggers = updated.get("triggers") or []
     if triggers and (len(triggers) != 1 or triggers[0].get("id") != hook_id
                      or triggers[0].get("trigger_type") != "WEBHOOK"):
@@ -305,14 +303,14 @@ def main():
     parser.add_argument("seed", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--reconcile", type=Path, metavar="MANAGEMENT_CONFIG")
-    parser.add_argument("--initialize", nargs=2, metavar=("MANAGEMENT_CONFIG", "SNS_TOPIC_ARN"))
+    parser.add_argument("--initialize", type=Path, metavar="MANAGEMENT_CONFIG")
     arguments = parser.parse_args()
     if (arguments.reconcile or arguments.initialize) and not arguments.seed and not arguments.output:
         try:
             if arguments.reconcile:
                 reconcile(arguments.reconcile)
             else:
-                initialize(Path(arguments.initialize[0]), arguments.initialize[1])
+                initialize(arguments.initialize)
         except HTTPError as error:
             parser.exit(1, f"Shuffle API request failed (HTTP {error.code}). Check private service health and the protected API key.\n")
         except (ValueError, RuntimeError) as error:

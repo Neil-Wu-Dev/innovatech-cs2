@@ -255,7 +255,7 @@
                   "type": "prometheus",
                   "uid": "cs2-prom"
                 },
-                "expr": "increase(cs2_soar_delivery_attempts_total{result=\"failed\"}[10m]) or vector(0)",
+                "expr": "increase(cs2_soar_record_failures_total[10m]) or vector(0)",
                 "refId": "A",
                 "queryType": "instant",
                 "instant": true,
@@ -289,7 +289,7 @@
             "event_type": "response_failed"
           },
           "annotations": {
-            "summary": "Email delivery failed in the last ten minutes"
+            "summary": "Incident persistence failed in the last ten minutes"
           }
         }
       ]

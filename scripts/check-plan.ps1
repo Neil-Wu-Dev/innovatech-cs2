@@ -20,9 +20,7 @@ $managed = @{
         'aws_route_table_association.host', 'aws_route.internet', 'aws_route.private', 'aws_route.vpn',
         'aws_security_group.host', 'aws_vpc_security_group_ingress_rule.host',
         'aws_vpc_security_group_ingress_rule.nat', 'aws_vpc_security_group_egress_rule.gateway',
-        'aws_vpc_security_group_egress_rule.private', 'aws_key_pair.this', 'aws_instance.host', 'aws_eip.gateway',
-        'aws_sns_topic.soar', 'aws_sns_topic_subscription.soar', 'aws_iam_role.soar',
-        'aws_iam_role_policy.soar', 'aws_iam_instance_profile.soar'
+        'aws_vpc_security_group_egress_rule.private', 'aws_key_pair.this', 'aws_instance.host', 'aws_eip.gateway'
     )
     a1 = @(
         'aws_cloudwatch_event_bus.a1', 'aws_scheduler_schedule_group.a1', 'aws_iam_role.scheduler',
@@ -152,21 +150,6 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
         ($null -eq $change['after'] -or $change['after']['permissions_boundary'] -isnot [string] -or
             $change['after']['permissions_boundary'] -cne $boundary)) {
         throw "CS2 runtime role is missing the approved boundary: $address"
-    }
-    if ($CheckBoundary -and $null -ne $change['after']) {
-        $after = $change['after']
-        if ($address -ceq 'module.network.aws_iam_role.soar' -and
-            ($after['name'] -cne "$project-soar-sns" -or
-            $after['permissions_boundary'] -cne "arn:aws:iam::${Account}:policy/$project-soar-sns-boundary")) {
-            throw "Unexpected SOAR role or permissions boundary: $address"
-        }
-        if ($address -ceq 'module.network.aws_sns_topic_subscription.soar' -and
-            ($after['protocol'] -cne 'email' -or $after['endpoint'] -cne 'dashnotcrash@gmail.com')) {
-            throw "Unexpected SOAR notification subscription: $address"
-        }
-        if ($address -ceq 'module.network.aws_sns_topic.soar' -and $after['name'] -cne "$project-soar-notifications") {
-            throw "Unexpected SOAR notification topic: $address"
-        }
     }
 }
 

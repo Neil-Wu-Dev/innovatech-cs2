@@ -31,14 +31,13 @@ SOAR = (
     ("Alert detection", "The alert has a unique correlation to the test event."),
     ("Alert delivery", "The corresponding alert reaches Shuffle."),
     ("Workflow execution", "A verified execution ID and action results match the alert."),
-    ("Notification", "Notification action and provider acceptance are verified separately from receipt."),
     ("Incident recording", "An incident record is linked to the same event."),
     ("Monitoring and SOAR assessment", "All required observations and correlated checks pass."),
 )
-CASES = [(f"TC-{prefix}-{i:02}", name, expected) for prefix, rows in (("MON", MON), ("SOAR", SOAR))
-         for i, (name, expected) in enumerate(rows, 1)]
+CASES = [(f"TC-MON-{i:02}", name, expected) for i, (name, expected) in enumerate(MON, 1)]
+CASES += [(f"TC-SOAR-{i:02}", name, expected) for i, (name, expected) in zip((1, 2, 3, 4, 6, 7), SOAR)]
 FILES = ("vm-status.json", "infrastructure.json", "alloy.json", "metrics.json", "loki.json", "grafana.json",
-         "alerts.json", "shuffle.json", "notifications.json", "incidents.json", "timeline.json")
+         "alerts.json", "shuffle.json", "incidents.json", "timeline.json")
 
 
 def prom(mgmt, expression, path="/api/v1/query"):
@@ -229,19 +228,14 @@ def shuffle_execution(mgmt, workflow, marker, *, complete):
                 continue
             for result in row.get("results") or []:
                 action = result.get("action", {})
-                if action.get("label") != "Create incident and notify" or result.get("status") != "SUCCESS":
+                if action.get("label") != "Record security incident" or result.get("status") != "SUCCESS":
                     continue
                 reply = json_object(result.get("result"))
                 if str(reply.get("status")) == "200":
                     response = json_object(reply.get("body"))
                     status = response.get("incidents", {}).get(incident)
-                    message_id = response.get("sns_message_ids", {}).get(incident)
-                    if status == "sent" and message_id:
-                        try:
-                            message_id = str(UUID(message_id))
-                        except (ValueError, TypeError, AttributeError) as exc:
-                            raise Mismatch("The responder returned an invalid SNS MessageId.") from exc
-                        return {**proof, "response_status": 200, "sns_message_id": message_id}
+                    if status == "recorded":
+                        return {**proof, "response_status": 200, "incident_status": status}
     return None
 
 
@@ -285,12 +279,9 @@ def verify_controlled_alert(run, mgmt, cfg, names):
         run.result(12, "NOT VERIFIED", str(exc), clock)
     else:
         run.save("shuffle.json", [*run.evidence["shuffle.json"]["records"], proof])
-        run.save("notifications.json", [{"incident_id": proof["incident_id"],
-                                         "sns_message_id": proof["sns_message_id"], "provider_accepted": True}])
         run.save("incidents.json", [{"incident_id": proof["incident_id"], "execution_id": proof["execution_id"]}])
         run.result(12, "PASS", "Shuffle's matching responder action completed.", clock)
-        run.result(13, "PASS", "The responder recorded an SNS MessageId for the matched incident.", clock)
-        run.result(14, "PASS", "The persisted incident ID matched the alert and execution.", clock)
+        run.result(13, "PASS", "The persisted incident ID matched the alert and execution.", clock)
 
 
 def collect(run, settings, guests, aws):
@@ -369,11 +360,10 @@ def collect(run, settings, guests, aws):
         operational_evidence("shuffle.json", '{__name__=~"cs2_shuffle_execution_api_up|cs2_shuffle_recent_executions"}',
                              "Responder API integration observations and aggregate counts do not identify a run.")
         operational_evidence("incidents.json", "cs2_soar_incidents", "Aggregate responder counts do not identify an incident.")
-        run.save("notifications.json", [], "No incident-specific SNS acceptance or recipient evidence was obtained.")
     run.save("timeline.json", [{"step": row["id"], "status": row["status"], "duration_seconds": row["duration_seconds"],
                                 "observed_utc": row.get("observed_utc")} for row in run.results[:-1]])
     if all(row["status"] == "PASS" for row in run.results[:-1]):
-        run.result(15, "PASS", "All required observations and correlated checks passed.", time.monotonic())
+        run.result(14, "PASS", "All required observations and correlated checks passed.", time.monotonic())
 
 
 if __name__ == "__main__":
