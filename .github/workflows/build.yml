@@ -19,6 +19,12 @@ jobs:
       - name: Exercise Windows deployment without AWS or SSH
         shell: pwsh
         run: ./tests/integration/deploy-windows.ps1
+      - name: Verify plan guard under Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/integration/check-plan.ps1
+      - name: Verify deployment under Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/integration/deploy-windows.ps1
       - name: Validate native Windows Alloy configuration
         shell: pwsh
         run: ./scripts/validate-windows-alloy.ps1

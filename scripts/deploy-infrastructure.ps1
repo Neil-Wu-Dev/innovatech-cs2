@@ -6,88 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-function Invoke-Native([string]$Name, [string[]]$Arguments) {
-    $argumentMode = Get-Variable PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
-    if ($Arguments -contains '' -and (!$argumentMode -or $argumentMode -eq 'Legacy') -and
-        (Get-Command $Name).CommandType -eq 'Application') {
-        $Arguments = @($Arguments | ForEach-Object { if ($_ -ceq '') { '""' } else { $_ } })
-    }
-    $previousEncoding = $null
-    try {
-        if ($PSVersionTable.PSEdition -eq 'Desktop') {
-            $previousEncoding = [Console]::OutputEncoding
-            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        }
-        $input | & $Name @Arguments
-        if ($LASTEXITCODE -ne 0) { throw "$Name failed (exit code $LASTEXITCODE)." }
-    } finally {
-        if ($previousEncoding) { [Console]::OutputEncoding = $previousEncoding }
-    }
-}
-function ConvertTo-Cs2OrderedJsonValue($Value) {
-    if ($Value -is [Collections.IDictionary]) {
-        $map = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-        foreach ($name in $Value.Keys) {
-            $map.Add($name, (ConvertTo-Cs2OrderedJsonValue $Value[$name]))
-        }
-        return ,$map
-    }
-    if ($Value -is [array]) {
-        $items = [object[]]::new($Value.Length)
-        for ($i = 0; $i -lt $items.Length; $i++) {
-            $items[$i] = ConvertTo-Cs2OrderedJsonValue $Value[$i]
-        }
-        return ,$items
-    }
-    return ,$Value
-}
-function ConvertFrom-Cs2Json {
-    param([Parameter(ValueFromPipeline, Mandatory)][string]$InputObject, [switch]$AsHashtable)
-    begin { $lines = [Collections.Generic.List[string]]::new() }
-    process { $lines.Add($InputObject) }
-    end {
-        $json = $lines -join [Environment]::NewLine
-        if ($PSVersionTable.PSVersion.Major -ge 7) {
-            return ,(ConvertFrom-Json -InputObject $json -AsHashtable:$AsHashtable -NoEnumerate)
-        }
-        if (!$AsHashtable) { return ,(ConvertFrom-Json -InputObject $json) }
-        Add-Type -AssemblyName System.Web.Extensions
-        $serializer = [Web.Script.Serialization.JavaScriptSerializer]::new()
-        $serializer.MaxJsonLength = [int]::MaxValue
-        $serializer.RecursionLimit = 1024
-        return ,(ConvertTo-Cs2OrderedJsonValue ($serializer.DeserializeObject($json)))
-    }
-}
-function Get-Cs2CompatibleHelper([string]$Path) {
-    if ($PSVersionTable.PSVersion -ge [version]'7.3') { return $Path }
-    # Keep both checked-in helpers as the source of the deployment gates.
-    $source = [IO.File]::ReadAllText($Path)
-    $source = $source -replace '(?im)^[ \t]*#requires[ \t]+-version[ \t]+7\.3[ \t]*\r?\n', ''
-    $source = $source -replace '\bConvertFrom-Json(?=[^\r\n|;]*[ \t]-AsHashtable\b)', 'ConvertFrom-Cs2Json'
-    if ($PSVersionTable.PSVersion.Major -eq 5) {
-        $source = $source -replace '\.ContainsKey\(', '.Contains('
-        $source = $source -replace '\bGet-Content(?=[ \t]+-Raw\b)', 'Get-Content -Encoding UTF8'
-    }
-    return [scriptblock]::Create($source)
-}
-function Get-Cs2Sha256([byte[]]$Bytes) {
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return ,($sha.ComputeHash($Bytes)) }
-    finally { $sha.Dispose() }
-}
-function Invoke-Cs2RestMethod([uri]$Uri, [int]$TimeoutSec) {
-    $previous = [Net.ServicePointManager]::SecurityProtocol
-    try {
-        if ($PSVersionTable.PSEdition -eq 'Desktop' -and [int]$previous -ne 0) {
-            [Net.ServicePointManager]::SecurityProtocol = $previous -bor [Net.SecurityProtocolType]::Tls12
-        }
-        Invoke-RestMethod -Uri $Uri -UseBasicParsing -TimeoutSec $TimeoutSec
-    } finally {
-        if ($PSVersionTable.PSEdition -eq 'Desktop') {
-            [Net.ServicePointManager]::SecurityProtocol = $previous
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'powershell-compat.ps1')
 function Get-Cs2PlanHash([string]$Json) {
     # Keep the digest independent of edition-specific JSON serialization.
     $members = [Collections.Generic.List[string]]::new()
@@ -273,7 +192,7 @@ foreach ($unexpected in @('terraform.tfstate','innovatech-cs2.tfstate','terrafor
     }
 }
 if (Test-Path -LiteralPath $binding) {
-    $target = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
+    $target = Get-Content -Encoding UTF8 -Raw -LiteralPath $binding | ConvertFrom-Json
     if ($target.account -cne $account -or $target.region -cne $region) {
         throw 'Existing state directory belongs to a different account or region.'
     }
@@ -295,7 +214,7 @@ if (!(Test-Path -LiteralPath $key) -or !(Test-Path -LiteralPath $publicKeyFile))
     }
     Invoke-Native 'ssh-keygen' @('-q','-t','ed25519','-f',$key,'-N','') | Out-Null
 }
-$publicKey = (Get-Content -Raw -LiteralPath $publicKeyFile).Trim()
+$publicKey = (Get-Content -Encoding UTF8 -Raw -LiteralPath $publicKeyFile).Trim()
 if ($publicKey -cnotmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( .*)?$') {
     throw 'CS2 SSH public key is invalid.'
 }
@@ -333,7 +252,7 @@ try {
     $env:TF_DATA_DIR = Join-Path $runDir 'terraform'
     $env:TF_WORKSPACE = 'default'
     foreach ($item in @(Get-ChildItem Env:TF_CLI_ARGS*)) { Remove-Item -LiteralPath "Env:$($item.Name)" }
-    $guard = Get-Cs2CompatibleHelper (Join-Path $PSScriptRoot 'check-plan.ps1')
+    $guard = (Join-Path $PSScriptRoot 'check-plan.ps1')
     $packages = @{}
     if (Test-Path -LiteralPath $state) {
         & $guard -StatePath $state
@@ -377,7 +296,7 @@ try {
     $planArgs += "-var-file=$packageVars"
     if ($recover) {
         if ($PlanOnly) { throw 'State recovery requires its own explicitly authorized deployment run.' }
-        $recoveryHelper = Get-Cs2CompatibleHelper (Join-Path $PSScriptRoot 'recover-infrastructure-state.ps1')
+        $recoveryHelper = (Join-Path $PSScriptRoot 'recover-infrastructure-state.ps1')
         . $recoveryHelper
         $recovery = Repair-Cs2State $state $runDir $region $tf $initArgs $planArgs $backendArg
         if ($recovery.Blocked) { throw "State recovery blocked: $($recovery.Blocked -join '; ')" }

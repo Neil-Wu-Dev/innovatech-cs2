@@ -1,15 +1,11 @@
-#Requires -Version 7.3
+#Requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Preflight, [switch]$BootstrapSoar, [switch]$NetworkOnly)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'powershell-compat.ps1')
 $PSNativeCommandUseErrorActionPreference = $false
-
-function Invoke-Checked([string]$Command, [string[]]$Arguments) {
-    $input | & $Command @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Command exited with code $LASTEXITCODE." }
-}
 
 function Get-RequiredSetting([string]$Name, [string]$Pattern) {
     $value = [Environment]::GetEnvironmentVariable($Name)
@@ -17,7 +13,13 @@ function Get-RequiredSetting([string]$Name, [string]$Pattern) {
     $value
 }
 
-if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+$windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$architecture = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+} else {
+    [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+}
+if (!$windows -or $architecture -notin 'AMD64', 'X64') {
     throw 'The CS2 deployment requires Windows x64.'
 }
 if ($env:RUNNER_NAME -cne 'innovatech-cs2-runner') {
@@ -60,8 +62,8 @@ $localSettings = 'D:\CS2-Script2\settings.json'
 if (!(Test-Path -LiteralPath $peerFile -PathType Leaf) -or !(Test-Path -LiteralPath $localSettings -PathType Leaf)) {
     throw 'Missing existing local guest bindings or public WireGuard peers.'
 }
-$peerKeys = Get-Content -LiteralPath $peerFile -Raw | ConvertFrom-Json -AsHashtable
-$local = Get-Content -LiteralPath $localSettings -Raw | ConvertFrom-Json -AsHashtable
+$peerKeys = Get-Content -Encoding UTF8 -LiteralPath $peerFile -Raw | ConvertFrom-Cs2Json -AsHashtable
+$local = Get-Content -Encoding UTF8 -LiteralPath $localSettings -Raw | ConvertFrom-Cs2Json -AsHashtable
 $peerList = @($peerKeys['management'], $peerKeys['client-1'], $peerKeys['client-2'])
 if ($peerKeys.Count -ne 3 -or @($peerList | Select-Object -Unique).Count -ne 3 -or
     @($peerList | Where-Object { $_ -cnotmatch '^[A-Za-z0-9+/]{43}=$' }).Count) { throw 'Invalid local public peers.' }
@@ -79,7 +81,7 @@ foreach ($file in @($identity, $knownHosts, $cloudKey, $state, $binding)) {
     }
 }
 if (Test-Path -LiteralPath $binding) {
-    $target = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
+    $target = Get-Content -Encoding UTF8 -Raw -LiteralPath $binding | ConvertFrom-Json
     if ($target.account -cne $account -or $target.region -cne $region) {
         throw 'The persistent CS2 state directory is bound to another AWS account or region.'
     }
@@ -88,7 +90,7 @@ if (!(Test-Path -LiteralPath $state) -or !(Test-Path -LiteralPath $binding)) {
     throw 'Service rollout requires the existing bound CS2 Terraform State.'
 }
 $commit = Get-RequiredSetting GITHUB_SHA '^[0-9a-f]{40}$'
-if ((Invoke-Checked git @('-C', $repo, 'rev-parse', 'HEAD')).Trim() -cne $commit) {
+if ((Invoke-Native git @('-C', $repo, 'rev-parse', 'HEAD')).Trim() -cne $commit) {
     throw 'The checked-out commit does not match the deployment commit.'
 }
 $runDir = Join-Path $temp ("cs2-" + [Guid]::NewGuid().ToString('N'))
@@ -119,18 +121,18 @@ $remoteDir = $null
 $deploymentLock = $null
 $startedVpn = $false
 try {
-    Invoke-Checked aws @('--version') | Out-Host
+    Invoke-Native aws @('--version') | Out-Host
     $managementScript = Join-Path $repo 'scripts/deploy-management.sh'
     if ($BootstrapSoar -and $NetworkOnly) { throw 'Select only one service mode.' }
     $rolloutMode = if ($NetworkOnly) { 'network' } elseif ($BootstrapSoar) { 'bootstrap-soar' } else { 'deploy' }
-    $machine = (Invoke-Checked ssh @('-F', $sshConfig, 'cs2-management', 'sha256sum /etc/machine-id')).Trim().Split(' ')[0]
+    $machine = (Invoke-Native ssh @('-F', $sshConfig, 'cs2-management', 'sha256sum /etc/machine-id')).Trim().Split(' ')[0]
     if ($machine -cne $local.management.machine_id_sha256) { throw 'Management machine identity mismatch.' }
     if ($Preflight) { Write-Host 'Pinned Management SSH preflight passed.'; return }
 
     if (!$env:AWS_ACCESS_KEY_ID -or !$env:AWS_SECRET_ACCESS_KEY -or !$env:AWS_SESSION_TOKEN) {
         throw 'The OIDC action did not provide temporary credentials.'
     }
-    $caller = Invoke-Checked aws @('sts', 'get-caller-identity', '--region', $region, '--output', 'json') | ConvertFrom-Json
+    $caller = Invoke-Native aws @('sts', 'get-caller-identity', '--region', $region, '--output', 'json') | ConvertFrom-Json
     $roleName = [regex]::Escape(($role -split '/')[-1])
     if ($caller.Account -cne $account -or $caller.Arn -cnotmatch "^arn:aws:sts::${account}:assumed-role/$roleName/cs2-[0-9]+-[0-9]+$") {
         throw 'STS caller is outside the expected Sandbox deployment role.'
@@ -142,11 +144,11 @@ try {
         throw 'The persistent CS2 deployment lock is unavailable.'
     }
     & (Join-Path $PSScriptRoot 'check-plan.ps1') -StatePath $state
-    $outputs = (Get-Content -Raw -LiteralPath $state | ConvertFrom-Json -AsHashtable)['outputs']
-    $cloudKeys = (Invoke-Checked aws @('ec2','describe-key-pairs','--region',$region,
+    $outputs = (Get-Content -Encoding UTF8 -Raw -LiteralPath $state | ConvertFrom-Cs2Json -AsHashtable)['outputs']
+    $cloudKeys = (Invoke-Native aws @('ec2','describe-key-pairs','--region',$region,
         '--key-names','innovatech-cs2-ssh','--include-public-key','--output','json') |
-        ConvertFrom-Json -AsHashtable)['KeyPairs']
-    $original = (Invoke-Checked ssh-keygen @('-y','-P','','-f',$cloudKey)).Trim()
+        ConvertFrom-Cs2Json -AsHashtable)['KeyPairs']
+    $original = (Invoke-Native ssh-keygen @('-y','-P','','-f',$cloudKey)).Trim()
     if ($cloudKeys.Count -ne 1 -or
         (($cloudKeys[0].PublicKey.Trim() -split '\s+')[0..1] -join ' ') -cne (($original -split '\s+')[0..1] -join ' ')) {
         throw 'The original runner EC2 private key differs from the active EC2 key.'
@@ -161,8 +163,8 @@ try {
     $publicIp = $outputs.gateway_public_ip.value
     foreach ($hostName in $instances.Keys) {
         $instance = $instances[$hostName]
-        $description = Invoke-Checked aws @('ec2','describe-instances','--region',$region,'--instance-ids',
-            $instance.id,'--query','Reservations[0].Instances[0]','--output','json') | ConvertFrom-Json -AsHashtable
+        $description = Invoke-Native aws @('ec2','describe-instances','--region',$region,'--instance-ids',
+            $instance.id,'--query','Reservations[0].Instances[0]','--output','json') | ConvertFrom-Cs2Json -AsHashtable
         if ($description.InstanceId -cne $instance.id -or $description.PrivateIpAddress -cne $instance.ip -or
             -not ($description.Tags | Where-Object { $_.Key -ceq 'Project' -and $_.Value -ceq 'innovatech-cs2' }) -or
             ($hostName -eq 'gateway' -and $description['PublicIpAddress'] -cne $publicIp) -or
@@ -170,13 +172,13 @@ try {
             throw "EC2 identity or network scope check failed for $hostName."
         }
         for ($attempt = 1; $attempt -le 20; $attempt++) {
-            $console = Invoke-Checked aws @('ec2','get-console-output','--latest','--region',$region,
-                '--instance-id',$instance.id,'--output','json') | ConvertFrom-Json -AsHashtable
+            $console = Invoke-Native aws @('ec2','get-console-output','--latest','--region',$region,
+                '--instance-id',$instance.id,'--output','json') | ConvertFrom-Cs2Json -AsHashtable
             $log = [string]$console['Output']
             try { $log = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($log)) } catch [FormatException] {}
             $blocks = [regex]::Matches($log, '(?s)BEGIN SSH HOST KEY FINGERPRINTS.*?END SSH HOST KEY FINGERPRINTS')
             if ($blocks.Count) {
-                $instance.fingerprints = @([regex]::Matches($blocks[-1].Value, 'SHA256:[A-Za-z0-9+/]{43}') |
+                $instance.fingerprints = @([regex]::Matches($blocks[($blocks.Count - 1)].Value, 'SHA256:[A-Za-z0-9+/]{43}') |
                     ForEach-Object Value | Select-Object -Unique)
                 if ($instance.fingerprints.Count) { break }
             }
@@ -189,14 +191,14 @@ try {
 
     $archive = Join-Path $runDir 'release.tar.gz'
     $manifest = Join-Path $runDir 'ec2.json'
-    Invoke-Checked git @('-C',$repo,'archive','--format=tar.gz',"--output=$archive",$commit,
+    Invoke-Native git @('-C',$repo,'archive','--format=tar.gz',"--output=$archive",$commit,
         'ansible','dns','monitoring','shuffle','wireguard','tests/e2e/private-health.sh','tests/e2e/network/configure-vpn.py','scripts/deploy-management.sh','scripts/prepare-management.sh')
-    @{gateway_public_ip = $publicIp; hosts = $instances} | ConvertTo-Json -Depth 8 |
-        Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
-    $remoteDir = (Invoke-Checked ssh @('-F',$sshConfig,'cs2-management','mktemp -d /tmp/innovatech-cs2.XXXXXXXXXX')).Trim()
+    $manifestJson = @{gateway_public_ip = $publicIp; hosts = $instances} | ConvertTo-Json -Depth 8
+    [IO.File]::WriteAllText($manifest, $manifestJson, [Text.UTF8Encoding]::new($false))
+    $remoteDir = (Invoke-Native ssh @('-F',$sshConfig,'cs2-management','mktemp -d /tmp/innovatech-cs2.XXXXXXXXXX')).Trim()
     if ($remoteDir -cnotmatch '^/tmp/innovatech-cs2\.[A-Za-z0-9]{10}$') { throw 'Unexpected Management staging path.' }
-    Invoke-Checked scp @('-F',$sshConfig,$archive,$manifest,"cs2-management:${remoteDir}/")
-    Invoke-Checked ssh @('-F',$sshConfig,'cs2-management',"cd $remoteDir && tar -xzf release.tar.gz && bash scripts/prepare-management.sh")
+    Invoke-Native scp @('-F',$sshConfig,$archive,$manifest,"cs2-management:${remoteDir}/")
+    Invoke-Native ssh @('-F',$sshConfig,'cs2-management',"cd $remoteDir && tar -xzf release.tar.gz && bash scripts/prepare-management.sh")
     $cloudKnown = Join-Path $runDir 'cloud-known-hosts'
     New-Item -ItemType File -Path $cloudKnown | Out-Null
     function Add-VerifiedPin([string]$endpoint, [string[]]$pins, [string[]]$lines) {
@@ -205,13 +207,13 @@ try {
             $parts = $line.Trim() -split '\s+'
             if ($parts.Count -ne 3 -or $parts[0] -cne $endpoint -or $parts[1] -cnotmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256)$') { continue }
             try {
-                $hash = 'SHA256:' + [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($parts[2]))).TrimEnd('=')
+                $hash = 'SHA256:' + [Convert]::ToBase64String((Get-Cs2Sha256 -Bytes ([Convert]::FromBase64String($parts[2])))).TrimEnd('=')
             } catch { continue }
             if ($hash -cin $pins) { Add-Content -LiteralPath $cloudKnown -Value $line -Encoding ascii; $count++ }
         }
         if (!$count) { throw "No trusted host key matched $endpoint." }
     }
-    $publicScan = @(Invoke-Checked ssh-keyscan @('-T','8','-t','ed25519,ecdsa,rsa',$publicIp))
+    $publicScan = @(Invoke-Native ssh-keyscan @('-T','8','-t','ed25519,ecdsa,rsa',$publicIp))
     Add-VerifiedPin $publicIp $instances.gateway.fingerprints $publicScan
     $cloudIdentity = $cloudKey.Replace('\','/')
     $cloudPins = $cloudKnown.Replace('\','/')
@@ -240,7 +242,7 @@ Host cs2-soar
     HostName 10.72.20.10
     ProxyCommand ssh.exe -F "$jumpConfig" -W %h:%p cs2-management
 "@ | Add-Content -LiteralPath $sshConfig -Encoding ascii
-    $peerResult = @(Invoke-Checked ssh @('-F',$sshConfig,'cs2-management',"cd $remoteDir && bash scripts/deploy-management.sh prepare-peer"))
+    $peerResult = @(Invoke-Native ssh @('-F',$sshConfig,'cs2-management',"cd $remoteDir && bash scripts/deploy-management.sh prepare-peer"))
     if ($peerResult.Count -ne 2 -or $peerResult[0] -cnotmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$' -or $peerResult[1] -cne $peerList[0]) {
         throw 'Management deployment identity or WireGuard peer mismatch.'
     }
@@ -258,22 +260,22 @@ if not any(key in line for line in p.read_text().splitlines()):
 '@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($enroll))
     $enrollCommand = "printf %s '$encoded' | base64 -d | python3 - '$managementPublic'"
-    Invoke-Checked ssh @('-F',$sshConfig,'cs2-gateway',$enrollCommand)
-    $bootstrap = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath $managementScript -Raw).Replace("`r`n","`n")))
+    Invoke-Native ssh @('-F',$sshConfig,'cs2-gateway',$enrollCommand)
+    $bootstrap = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Content -Encoding UTF8 -LiteralPath $managementScript -Raw).Replace("`r`n","`n")))
     # The remote script receives public keys only; the server generates and retains its own private key.
-    $gatewayPeer = (Invoke-Checked ssh @('-F',$sshConfig,'cs2-gateway',
+    $gatewayPeer = (Invoke-Native ssh @('-F',$sshConfig,'cs2-gateway',
         "printf %s '$bootstrap' | base64 -d | sudo -n bash -s -- gateway-bootstrap $($peerList -join ' ')") | Select-Object -Last 1).Trim()
     if ($gatewayPeer -cnotmatch '^[A-Za-z0-9+/]{43}=$') { throw 'Gateway did not return its verified public peer.' }
-    Invoke-Checked ssh @('-F',$sshConfig,'cs2-management',
+    Invoke-Native ssh @('-F',$sshConfig,'cs2-management',
         "cd $remoteDir && sudo -n python3 tests/e2e/network/configure-vpn.py --install-local-peer management --gateway-ip $publicIp --gateway-public-key $gatewayPeer --expected-public-key $($peerList[0])")
-    $vpnWasActive = (Invoke-Checked ssh @('-F',$sshConfig,'cs2-management','if systemctl is-active --quiet wg-quick@wg0; then echo yes; else echo no; fi')).Trim()
+    $vpnWasActive = (Invoke-Native ssh @('-F',$sshConfig,'cs2-management','if systemctl is-active --quiet wg-quick@wg0; then echo yes; else echo no; fi')).Trim()
     if ($vpnWasActive -cne 'yes') {
         $startedVpn = $true
-        Invoke-Checked ssh @('-F',$sshConfig,'cs2-management','sudo -n systemctl start wg-quick@wg0')
+        Invoke-Native ssh @('-F',$sshConfig,'cs2-management','sudo -n systemctl start wg-quick@wg0')
     }
     foreach ($hostName in 'monitoring','soar') {
         $ip = $instances[$hostName].ip
-        $route = (Invoke-Checked ssh @('-F',$sshConfig,'cs2-management',"ip -j route get $ip")) -join "`n" | ConvertFrom-Json
+        $route = (Invoke-Native ssh @('-F',$sshConfig,'cs2-management',"ip -j route get $ip")) -join "`n" | ConvertFrom-Json
         if (@($route).Count -ne 1 -or $route.dev -cne 'wg0' -or $route.prefsrc -cne '10.73.0.4') { throw "Unexpected private route to $hostName." }
         $pinned = $false
         for ($attempt=1; $attempt -le 4; $attempt++) {
@@ -285,13 +287,13 @@ if not any(key in line for line in p.read_text().splitlines()):
             Start-Sleep -Seconds 3
         }
         if (!$pinned) { throw "Could not authenticate $hostName through Management VPN." }
-        Invoke-Checked ssh @('-F',$sshConfig,"cs2-$hostName",$enrollCommand)
+        Invoke-Native ssh @('-F',$sshConfig,"cs2-$hostName",$enrollCommand)
     }
-    Invoke-Checked ssh @('-F',$sshConfig,'cs2-management',"cd $remoteDir && bash scripts/deploy-management.sh $rolloutMode")
+    Invoke-Native ssh @('-F',$sshConfig,'cs2-management',"cd $remoteDir && bash scripts/deploy-management.sh $rolloutMode")
     $api = [uri]$outputs.test_api_url.value
     if ($api.Scheme -cne 'https' -or $api.Host -cnotmatch "^[a-z0-9]+\.execute-api\.$([regex]::Escape($region))\.amazonaws\.com$" -or
         $api.AbsolutePath.TrimEnd('/') -cne '/cs2') { throw 'Unexpected Mock API endpoint.' }
-    $response = Invoke-RestMethod -Uri ($api.AbsoluteUri.TrimEnd('/') + '/') -TimeoutSec 30
+    $response = Invoke-Cs2RestMethod -Uri ($api.AbsoluteUri.TrimEnd('/') + '/') -TimeoutSec 30
     if ($response.service -cne 'innovatech-cs2' -or $response.status -cne 'ok') { throw 'Unexpected Mock API response.' }
     Write-Host 'CS2 cloud services and deployment checks completed.'
 } finally {

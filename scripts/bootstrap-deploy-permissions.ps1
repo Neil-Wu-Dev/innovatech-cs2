@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [ValidateSet('Managed','Inline')][string]$Mode = 'Managed',
@@ -9,14 +9,15 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'powershell-compat.ps1')
 $account = '228755392058'
 $region = 'eu-west-1'
 $role = 'innovatech-cs2-github-deploy'
 $managedName = "$role-read"
 $managedArn = "arn:aws:iam::${account}:policy/$managedName"
 $policyDir = Join-Path $PSScriptRoot '../terraform/policies'
-$read = Get-Content -Raw -LiteralPath (Join-Path $policyDir 'github-deploy-read.json') | ConvertFrom-Json -AsHashtable
-$write = Get-Content -Raw -LiteralPath (Join-Path $policyDir 'github-deploy.json') | ConvertFrom-Json -AsHashtable
+$read = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $policyDir 'github-deploy-read.json') | ConvertFrom-Cs2Json -AsHashtable
+$write = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $policyDir 'github-deploy.json') | ConvertFrom-Cs2Json -AsHashtable
 
 function ConvertTo-Cs2PolicyJson($Policy) { ConvertTo-Json -InputObject $Policy -Compress -Depth 40 }
 
@@ -76,7 +77,7 @@ function Invoke-Cs2BootstrapAws([string[]]$Arguments, [switch]$AllowMissing) {
         if ($AllowMissing -and $raw -match '\(NoSuchEntity\)') { return }
         throw "AWS $($Arguments[0]) $($Arguments[1]) failed: $raw"
     }
-    if ($raw) { $raw | ConvertFrom-Json -AsHashtable }
+    if ($raw) { $raw | ConvertFrom-Cs2Json -AsHashtable }
 }
 
 $identity = Invoke-Cs2BootstrapAws @('sts','get-caller-identity')

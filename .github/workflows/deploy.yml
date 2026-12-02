@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
-        shell: pwsh
+        shell: powershell
     env:
       CS2_AWS_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
       CS2_AWS_REGION: ${{ vars.AWS_REGION }}
@@ -61,11 +61,6 @@ jobs:
       - name: Use preinstalled Windows tooling
         shell: powershell
         run: |
-          if (-not (Get-Command pwsh.exe -ErrorAction SilentlyContinue)) {
-            $pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
-            if (!(Test-Path -LiteralPath $pwsh -PathType Leaf)) { throw 'Preinstalled PowerShell 7 is unavailable.' }
-            Split-Path $pwsh | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          }
           if (-not (Get-Command terraform.exe -ErrorAction SilentlyContinue)) {
             if (!$env:CS2_TERRAFORM_BIN -or !(Test-Path -LiteralPath $env:CS2_TERRAFORM_BIN -PathType Leaf)) {
               throw 'Preinstalled Terraform is unavailable.'

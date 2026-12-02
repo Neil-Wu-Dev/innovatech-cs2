@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+#Requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName = 'Plan')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Account,
@@ -11,6 +11,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'powershell-compat.ps1')
 $project = 'innovatech-cs2'
 $boundary = 'arn:aws:iam::228755392058:policy/innovatech-cs2-execution-boundary'
 $managed = @{
@@ -153,7 +154,7 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
 }
 
 if ($PSCmdlet.ParameterSetName -eq 'State') {
-    $state = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json -AsHashtable
+    $state = Get-Content -Encoding UTF8 -Raw -LiteralPath $StatePath | ConvertFrom-Cs2Json -AsHashtable
     if ($state['version'] -ne 4 -or !$state['lineage'] -or $state['resources'] -isnot [array]) {
         throw 'Expected a Terraform v4 state snapshot with a lineage and resource list.'
     }
@@ -196,7 +197,7 @@ if ($PSCmdlet.ParameterSetName -eq 'State') {
         }
     }
 } else {
-    $plan = ConvertFrom-Json -InputObject $PlanJson -AsHashtable
+    $plan = ConvertFrom-Cs2Json -InputObject $PlanJson -AsHashtable
     $variables = $plan['variables']
     if ($variables['aws_account_id']['value'] -isnot [string] -or $variables['aws_region']['value'] -isnot [string] -or
         $variables['aws_account_id']['value'] -cne $Account -or $variables['aws_region']['value'] -cne $Region) {

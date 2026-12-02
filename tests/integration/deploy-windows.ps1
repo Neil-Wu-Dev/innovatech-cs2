@@ -1,5 +1,6 @@
-#Requires -Version 7.3
+#Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../scripts/powershell-compat.ps1')
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $work = Join-Path ([IO.Path]::GetTempPath()) ("cs2-test-" + [guid]::NewGuid().ToString('N'))
@@ -29,7 +30,7 @@ $global:CS2Test.plan = $null
 $global:CS2Test.hosts = @{ gateway = '10.72.0.10'; monitoring = '10.72.10.10'; soar = '10.72.20.10' }
 $global:CS2Test.ids = @{ gateway = 'i-00000000000000001'; monitoring = 'i-00000000000000002'; soar = 'i-00000000000000003' }
 $global:CS2Test.public = '198.51.100.20'
-$global:CS2Test.pin = [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String('AAAA'))).TrimEnd('=')
+$global:CS2Test.pin = [Convert]::ToBase64String((Get-Cs2Sha256 -Bytes ([Convert]::FromBase64String('AAAA')))).TrimEnd('=')
 
 function Test-Path {
     param([string]$LiteralPath, [string]$PathType)
@@ -38,7 +39,7 @@ function Test-Path {
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
 function Get-Content {
-    param([string]$LiteralPath, [switch]$Raw)
+    param([string]$LiteralPath, [switch]$Raw, [string]$Encoding = 'UTF8')
     switch ($LiteralPath) {
         'D:\CS2-Script2\vpn-public-keys.json' {
             return @{management=('A' * 43 + '='); 'client-1'=('B' * 43 + '='); 'client-2'=('C' * 43 + '=')} | ConvertTo-Json
@@ -156,6 +157,8 @@ function ssh {
             "$endpoint ssh-ed25519 AAAA"
         }
         '*bash scripts/deploy-management.sh deploy' { $global:CS2Test.trace.Add('management-deploy') }
+        '*bash scripts/deploy-management.sh network' { $global:CS2Test.trace.Add('management-network') }
+        '*bash scripts/deploy-management.sh bootstrap-soar' { $global:CS2Test.trace.Add('management-soar') }
         'rm *' { $global:CS2Test.trace.Add('remote-cleanup') }
     }
 }
@@ -165,7 +168,7 @@ function ssh-keyscan {
 }
 function scp { $global:LASTEXITCODE = 0; $global:CS2Test.trace.Add('upload') }
 function Invoke-RestMethod {
-    param($Uri, $TimeoutSec)
+    param($Uri, $TimeoutSec, [switch]$UseBasicParsing)
     $global:CS2Test.trace.Add('api-check')
     @{service='innovatech-cs2'; status='ok'}
 }
@@ -204,6 +207,10 @@ try {
     Assert-Trace 'preflight'
     & "$repo/scripts/deploy.ps1"
     Assert-Trace 'preflight sts archive upload management-deploy api-check remote-cleanup'
+    & "$repo/scripts/deploy.ps1" -NetworkOnly
+    Assert-Trace 'preflight sts archive upload management-network api-check remote-cleanup'
+    & "$repo/scripts/deploy.ps1" -BootstrapSoar
+    Assert-Trace 'preflight sts archive upload management-soar api-check remote-cleanup'
 
     $entry = "$repo/scripts/deploy-infrastructure.ps1"
     & $entry -Preflight

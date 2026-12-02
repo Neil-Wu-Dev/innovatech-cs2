@@ -1,5 +1,6 @@
-#Requires -Version 7.3
+#Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../scripts/powershell-compat.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $guard = Join-Path $repo 'scripts/check-plan.ps1'
 $account = '228755392058'
@@ -115,12 +116,12 @@ try {
 } finally { Remove-Item -LiteralPath $statePath }
 
 $bootstrap = Join-Path $repo 'scripts/bootstrap-deploy-permissions.ps1'
-$writePolicy = & $bootstrap -Mode Managed -PrintPolicy | ConvertFrom-Json -AsHashtable
-$deployPolicy = & $bootstrap -Mode Inline -PrintPolicy | ConvertFrom-Json -AsHashtable
-$readPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/github-deploy-read.json') | ConvertFrom-Json -AsHashtable
-$execPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/execution-boundary.json') | ConvertFrom-Json -AsHashtable
+$writePolicy = & $bootstrap -Mode Managed -PrintPolicy | ConvertFrom-Cs2Json -AsHashtable
+$deployPolicy = & $bootstrap -Mode Inline -PrintPolicy | ConvertFrom-Cs2Json -AsHashtable
+$readPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/github-deploy-read.json') | ConvertFrom-Cs2Json -AsHashtable
+$execPolicy = Get-Content -Raw -LiteralPath (Join-Path $repo 'terraform/policies/execution-boundary.json') | ConvertFrom-Cs2Json -AsHashtable
 
-function Copy-Policy($Policy) { ConvertTo-Json $Policy -Depth 40 | ConvertFrom-Json -AsHashtable }
+function Copy-Policy($Policy) { ConvertTo-Json $Policy -Depth 40 | ConvertFrom-Cs2Json -AsHashtable }
 function Assert-RegionalFence($Policy) {
     $fences = @($Policy.Statement | Where-Object {
         $_.Effect -ceq 'Deny' -and $_.Action -ccontains 'ec2:*' -and $_.Resource -ceq '*' -and $_.Count -eq 4 -and
@@ -219,7 +220,7 @@ if ($passes.Count -ne 1 -or $passes[0].Resource -cne "${prefix}scheduler") { thr
 . (Join-Path $repo 'scripts/recover-infrastructure-state.ps1')
 function Get-BootstrapDocument([string]$Uri) {
     if (!$Uri.StartsWith('file://', 'Ordinal')) { throw 'Expected an AWS CLI policy file URI.' }
-    Get-Content -Raw -LiteralPath $Uri.Substring(7) | ConvertFrom-Json -AsHashtable
+    Get-Content -Raw -LiteralPath $Uri.Substring(7) | ConvertFrom-Cs2Json -AsHashtable
 }
 function Assert-BootstrapTarget([string]$Role, [string]$PolicyArn) {
     if ($Role -cne $deploymentRole -or $PolicyArn -cne $readArn) { throw 'Bootstrap used the wrong role or managed policy.' }

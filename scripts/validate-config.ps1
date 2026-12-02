@@ -1,13 +1,17 @@
-#Requires -Version 7.3
+#Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'powershell-compat.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+}
 function Assert-English([string]$Content, [string]$Name) {
     $han = [regex]::Match($Content, '[\u3005\u3007\u303B\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]|[\uD840-\uD888][\uDC00-\uDFFF]')
     if ($han.Success) { throw "Han character in $Name at offset $($han.Index)." }
 }
 function Read-Json([string]$Path) {
-    Get-Content -LiteralPath (Join-Path $repo $Path) -Raw | ConvertFrom-Json -AsHashtable
+    Get-Content -Encoding UTF8 -LiteralPath (Join-Path $repo $Path) -Raw | ConvertFrom-Cs2Json -AsHashtable
 }
 function Assert-Workflow([string]$Content, [string]$Pattern) {
     if ($Content -cnotmatch $Pattern) { throw "Workflow contract is missing: $Pattern" }
@@ -61,8 +65,8 @@ if ($pattern.Count -ne 3 -or $pattern.source.Count -ne 1 -or $pattern.source[0] 
     throw 'Unexpected SQL injection event pattern.'
 }
 
-$build = Get-Content -LiteralPath (Join-Path $repo '.github/workflows/build.yml') -Raw
-$deploy = Get-Content -LiteralPath (Join-Path $repo '.github/workflows/deploy.yml') -Raw
+$build = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $repo '.github/workflows/build.yml') -Raw
+$deploy = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $repo '.github/workflows/deploy.yml') -Raw
 if (($build + $deploy) -match 'actions/setup-python@') { throw 'Automatic Python installation is forbidden.' }
 Assert-Workflow $build '(?m)^  push:\s*\n    branches: \[develop, main\]\s*$'
 Assert-Workflow $deploy '(?m)^on:\s*\n  workflow_dispatch:\s*\n(?:^ {4,}[^\r\n]*\r?\n)*^permissions:'

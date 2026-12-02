@@ -1,9 +1,10 @@
+. (Join-Path $PSScriptRoot 'powershell-compat.ps1')
 function Get-Cs2RecoveryJson([string]$Tool, [string[]]$Arguments) {
     if ($Tool -cne 'aws') {
-        return (Invoke-Native $Tool $Arguments) -join "`n" | ConvertFrom-Json -AsHashtable
+        return (Invoke-Native $Tool $Arguments) -join "`n" | ConvertFrom-Cs2Json -AsHashtable
     }
     $output = & aws @Arguments 2>&1
-    if ($LASTEXITCODE -eq 0) { return ($output -join "`n") | ConvertFrom-Json -AsHashtable }
+    if ($LASTEXITCODE -eq 0) { return ($output -join "`n") | ConvertFrom-Cs2Json -AsHashtable }
     $operation = "$($Arguments[0]) $($Arguments[1])"
     $message = $output -join "`n"
     $code = [regex]::Match($message, 'An error occurred \(([\w.-]+)\)').Groups[1].Value
@@ -249,7 +250,7 @@ function Repair-Cs2State(
     [string[]]$PlanArgs, [string]$BackendArg
 ) {
     $originalHash = (Get-FileHash -LiteralPath $State).Hash
-    $snapshot = Get-Content -Raw -LiteralPath $State | ConvertFrom-Json -AsHashtable
+    $snapshot = Get-Content -Encoding UTF8 -Raw -LiteralPath $State | ConvertFrom-Cs2Json -AsHashtable
     $resources = @(Get-Cs2RecoveryResources $snapshot)
     $tainted = @($resources | Where-Object Tainted)
     if (!$tainted) { return @{ Resources = $resources; Blocked = @() } }
