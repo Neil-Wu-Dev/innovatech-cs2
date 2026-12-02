@@ -142,12 +142,48 @@ class Management:
         if binding.get("ansible_host") != CLIENT_IPS[role] or binding.get("ansible_connection", "ssh") != "ssh":
             raise Mismatch(f"Inventory connection for {alias} does not match the CS2 WireGuard SSH endpoint.")
         escalation = " --become" if become else ""
-        data = self.execution(f"{base}{escalation} -m {module} -a {shlex.quote(args)} -o")
-        # Keep only allowlisted facts or service status from the singleton result.
-        match = re.search(rf"^{alias} \| (?:SUCCESS|CHANGED)(?: \| rc=0)? => (\{{.*\}})$", data, re.M)
-        if not match:
-            raise EvidenceError(f"Ansible did not return a successful result for {alias}.")
-        return json.loads(match[1])
+        # Obtain structured per-host results instead of parsing CLI output.
+        script = (
+            'umask 077; '
+            'result_dir=$(mktemp -d) || exit 1; '
+            'trap \'rm -rf -- "$result_dir"\' EXIT; '
+            f'{base}{escalation} -m {shlex.quote(module)} '
+            f'-a {shlex.quote(args)} '
+            '--tree "$result_dir" >/dev/null && '
+            f'cat -- "$result_dir"/{shlex.quote(alias)}'
+        )
+
+        data = self.execution(script)
+
+        try:
+            result = json.loads(data)
+        except (ValueError, TypeError) as exc:
+            raise EvidenceError(
+                f"Invalid Ansible JSON result for {alias}."
+            ) from exc
+
+        if (
+            not isinstance(result, dict)
+            or not result
+            or result.get("failed")
+            or result.get("unreachable")
+            or result.get("skipped")
+        ):
+            raise EvidenceError(
+                f"Ansible execution failed for {alias}."
+            )
+
+        if module in ("command", "ansible.builtin.command"):
+            if result.get("rc") != 0:
+                raise EvidenceError(
+                    f"Ansible command failed for {alias}."
+                )
+            if not isinstance(result.get("stdout"), str):
+                raise EvidenceError(
+                    f"Missing Ansible command output for {alias}."
+                )
+
+        return result
 
     def guest(self, role, *, alloy=False, alloy_config=False):
         if alloy_config:
