@@ -209,6 +209,23 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(run.EvidenceError, "WebACL"):
             run.discover(aws)
 
+    def test_state_discovery_checks_live_api_and_stage(self):
+        api = {"id": "example", "name": "innovatech-cs2-mock", "tags": {"Project": "innovatech-cs2"},
+               "endpointConfiguration": {"types": ["REGIONAL"]}}
+        stage = {"stageName": "cs2", "tags": {"Project": "innovatech-cs2"}}
+        responses = {
+            "get-rest-api": api,
+            "get-stage": stage, "get-web-acl-for-resource": {"WebACL": {"ARN": ACL}},
+        }
+        endpoint = f"https://example.execute-api.{run.REGION}.amazonaws.com/cs2"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "fixture.json"
+            state.write_text(json.dumps({"outputs": {"test_api_url": {"value": endpoint}}}))
+            self.assertEqual(run.discover(lambda *args: responses[args[1]], state)[0], endpoint + "/")
+            stage["tags"]["Project"] = "foreign-project"
+            with self.assertRaisesRegex(run.EvidenceError, "Stage"):
+                run.discover(lambda *args: responses[args[1]], state)
+
     def test_waf_evidence_requires_exact_id_acl_window_and_excludes_secrets(self):
         at = datetime(2026, 12, 1, tzinfo=timezone.utc)
         stamp = int(at.timestamp() * 1000)

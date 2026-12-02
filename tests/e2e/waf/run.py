@@ -4,9 +4,11 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
@@ -130,8 +132,24 @@ def parse_official_example(example):
     return name, value
 
 
-def discover(aws):
-    apis = aws("apigateway", "get-rest-apis").get("items", [])
+def discover(aws, state_path=None):
+    output_url = None
+    if state_path:
+        try:
+            output_url = json.loads(state_path.read_text(encoding="utf-8-sig"))["outputs"]["test_api_url"]["value"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise EvidenceError("The selected Terraform State does not contain test_api_url.") from exc
+        pattern = rf"https://([a-z0-9]+)\.execute-api\.{re.escape(REGION)}\.amazonaws\.com/cs2/?"
+        match = re.fullmatch(pattern, output_url) if isinstance(output_url, str) else None
+        if not match:
+            raise EvidenceError("Terraform State does not identify a regional CS2 endpoint.")
+        expected_api_id = match.group(1)
+        api = aws("apigateway", "get-rest-api", "--rest-api-id", expected_api_id)
+        if api.get("id") != expected_api_id:
+            raise EvidenceError("The live API does not match the Terraform output.")
+        apis = [api]
+    else:
+        apis = aws("apigateway", "get-rest-apis").get("items", [])
     candidates = [api for api in apis
                   if api.get("name") == PREFIX + "-mock"
                   and api.get("tags", {}).get("Project") == PREFIX
@@ -487,6 +505,7 @@ def observe(run, aws, endpoint, acl, detection_timeout, query=None):
                 rows = [r for r in waf_records(aws, acl["ARN"], None, observed_start, now(), client_ip=ip)
                         if r.get("request_id") and r.get("log_event_id") and r["sqli_rules"] and same_source(baseline, r)]
                 if len(rows) > 1:
+                    run.save("waf-events.json", run.evidence["waf-events.json"]["records"] + rows)
                     raise EvidenceError("Ambiguous multiple detections.")
                 return rows[0] if rows else None
             try:
@@ -595,7 +614,7 @@ def observe_response(run, aws, endpoint, acl, baseline, incident, ip):
 
 def collect(run, args, aws):
     run.log("Discovering the CS2 Sandbox target.")
-    endpoint, acl = discover(aws)
+    endpoint, acl = discover(aws, getattr(args, "state", None))
     run.context.update(endpoint=endpoint, web_acl=acl["ARN"])
     run.log(f"Verified target: {endpoint}")
     if not args.request_id and not args.health_only and (OFFICIAL_TEST_EXAMPLE.strip() or args.observe):
@@ -712,6 +731,7 @@ def main(argv=None):
     parser.add_argument("--health-only", action="store_true", help="Run only the original benign health check.")
     parser.add_argument("--detection-timeout", type=int, default=120, choices=range(5, 601), metavar="5..600",
                         help="Maximum seconds to wait for the test request WAF log (default: 120).")
+    parser.add_argument("--state", type=Path, help="Optional Terraform State for live API cross-check.")
     parser.add_argument("--request-id", help="An existing API Gateway request ID to review.")
     parser.add_argument("--start", help="Start of the incident review window.")
     parser.add_argument("--end", help="End of the incident review window.")
@@ -733,7 +753,15 @@ def main(argv=None):
             raise EvidenceError("Review requires a request ID and a positive time window of at most 15 minutes.")
         aws = authenticate()
         run.log(f"STS verified CS2 Sandbox account {ACCOUNT}. AWS requests use region {REGION}.")
-        run.log(f"Innovatech Solutions / CS2 Security Validation | {ACCOUNT} | {REGION} | Run {run.run_id}")
+        try:
+            result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
+                                    text=True, timeout=5, check=False,
+                                    env={key: value for key, value in os.environ.items() if not key.upper().startswith("AWS_")})
+            run.context["git_commit"] = result.stdout.strip() if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            run.context["git_commit"] = None
+        run.log(f"Innovatech Solutions / CS2 Security Validation | {ACCOUNT} | {REGION} | "
+                f"Run {run.run_id} | Commit {run.context['git_commit'] or 'unavailable'}")
         collect(run, args, aws)
     except KeyboardInterrupt:
         run.error = "Run interrupted; saved collected evidence."
