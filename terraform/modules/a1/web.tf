@@ -15,6 +15,15 @@ variable "archive_dir" {
   type        = string
   description = "Absolute directory for generated CS2 Lambda ZIP files."
 }
+variable "unchanged_lambda_packages" {
+  type = map(object({
+    filename         = string
+    source_code_hash = string
+    code_sha256      = string
+  }))
+  default     = {}
+  description = "Retained archive inputs for live Lambda functions with verified matching source."
+}
 locals {
   prefix = "innovatech-cs2"
   sql_rules = [

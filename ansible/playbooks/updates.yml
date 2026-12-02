@@ -1,3 +1,2 @@
 ---
-- ansible.builtin.import_playbook: update-windows.yml
 - ansible.builtin.import_playbook: update-linux.yml

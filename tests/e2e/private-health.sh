@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-sudo wg show wg0
+sudo -n wg show wg0 latest-handshakes
 for check in monitoring:10.72.10.10 soar:10.72.20.10 gateway:10.72.0.10; do
   name=${check%:*}
   expected=${check#*:}

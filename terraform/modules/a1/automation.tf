@@ -121,12 +121,18 @@ resource "aws_lambda_function" "a1" {
   runtime                        = "python3.12"
   handler                        = "handler.handler"
   role                           = aws_iam_role.lambda[each.key].arn
-  filename                       = data.archive_file.a1[each.key].output_path
-  source_code_hash               = data.archive_file.a1[each.key].output_base64sha256
+  filename                       = try(var.unchanged_lambda_packages[each.key].filename, data.archive_file.a1[each.key].output_path)
+  source_code_hash               = try(var.unchanged_lambda_packages[each.key].source_code_hash, data.archive_file.a1[each.key].output_base64sha256)
   timeout                        = each.key == "block-ip" ? 120 : 30
   reserved_concurrent_executions = each.key == "block-ip" ? 1 : -1
   environment {
     variables = local.variables[each.key]
+  }
+  lifecycle {
+    postcondition {
+      condition     = try(self.code_sha256 == var.unchanged_lambda_packages[each.key].code_sha256, true)
+      error_message = "The live Lambda package changed since source equivalence was checked."
+    }
   }
   depends_on = [aws_iam_role_policy.lambda]
 }

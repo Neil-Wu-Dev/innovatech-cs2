@@ -10,6 +10,7 @@ import logging
 import os
 import random
 import time
+import uuid
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
@@ -17,6 +18,10 @@ LEASE_SECONDS = 300
 EVENT_AGE_SECONDS = 120
 MAX_ADDRESSES = 100
 RECONCILE_GRACE_SECONDS = 90
+
+
+def audit(stage, **fields):
+    LOG.info("CS2_AUDIT %s", json.dumps({"stage": stage, **fields}))
 
 
 def ipv4(value):
@@ -64,19 +69,19 @@ class Responder:
             previous = set(response["IPSet"]["Addresses"])
             updated = previous | {address} if add else previous - {address}
             if updated == previous:
-                return
+                return False
             try:
                 params = {"Addresses": sorted(updated), "LockToken": response["LockToken"]}
                 if description := response["IPSet"].get("Description"):
                     params["Description"] = description
                 self.waf.update_ip_set(**self.ipset, **params)
-                return
+                return True
             except self.waf.exceptions.WAFOptimisticLockException:
                 if attempt == 4:
                     raise
                 time.sleep(0.05 * 2**attempt + random.uniform(0, 0.05))
 
-    def block(self, detail):
+    def block(self, detail, event_id=None):
         ip = ipv4(detail["ip"])
         if detail["ip_version"] != 4 or type(detail["detected_at_ms"]) is not int:
             raise ValueError("Invalid IPv4 detection metadata")
@@ -95,7 +100,8 @@ class Responder:
         lease = self.lease(ip)
         if lease is None:
             expires = now + LEASE_SECONDS
-            payload = {"operation": "expire", "ip": ip, "expires_at": expires}
+            payload = {"operation": "expire", "ip": ip, "expires_at": expires, "lease_id": str(uuid.uuid4()),
+                       "waf_log_id": detail.get("log_id"), "event_id": event_id}
             utc = datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
             try:
                 self.scheduler.create_schedule(
@@ -115,7 +121,11 @@ class Responder:
         # A retry after a partial failure can complete the original lease only.
         if lease["expires_at"] <= self.clock():
             return "expired-lease"
-        self.update(ip + "/32", add=True)
+        added = self.update(ip + "/32", add=True)
+        if added:
+            audit("ip-blocked", waf_log_id=detail.get("log_id"), event_id=event_id, lease_id=lease.get("lease_id"),
+                  schedule_name=self.name(ip), expires_at=lease["expires_at"],
+                  lease_event_id=lease.get("event_id"), lease_waf_log_id=lease.get("waf_log_id"))
         return "blocked"
 
     def expire(self, event):
@@ -125,7 +135,12 @@ class Responder:
         lease = self.confirmed_lease(ip)
         if lease and lease["expires_at"] > self.clock():
             return "active-lease"
-        self.update(ip + "/32", add=False)
+        if lease and lease.get("lease_id") != event.get("lease_id"):
+            return "different-lease"
+        removed = self.update(ip + "/32", add=False)
+        audit("ip-expired", lease_id=event.get("lease_id"), waf_log_id=event.get("waf_log_id"),
+              event_id=event.get("event_id"), schedule_name=self.name(ip), removed=removed,
+              expires_at=event["expires_at"])
         return "unblocked"
 
     def reconcile(self):
@@ -143,7 +158,10 @@ class Responder:
 
     def dispatch(self, event):
         if event.get("source") == "innovatech.cs2.waf" and event.get("detail-type") == "SQLInjectionDetected":
-            return self.block(event["detail"])
+            detail = event["detail"]
+            result = self.block(detail, event.get("id"))
+            audit("event-handled", waf_log_id=detail.get("log_id"), event_id=event.get("id"), outcome=result)
+            return result
         if event.get("operation") == "expire":
             return self.expire(event)
         if event.get("operation") == "reconcile":

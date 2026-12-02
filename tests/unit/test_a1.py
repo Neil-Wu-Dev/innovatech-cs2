@@ -59,15 +59,21 @@ class DetectionTests(unittest.TestCase):
                     "logEvents": [{"id": str(i), "message": json.dumps(self.row)} for i in range(11)]}
         envelope["logEvents"].append({"id": "malformed", "message": "?"})
         events = Mock()
-        events.put_events.return_value = {"FailedEntryCount": 0}
-        self.assertEqual(processor.publish(envelope, events, config), 11)
+        events.put_events.side_effect = [
+            {"FailedEntryCount": 0, "Entries": [{"EventId": f"event-{i}"} for i in range(10)]},
+            {"FailedEntryCount": 0, "Entries": [{"EventId": "event-10"}]},
+        ]
+        with self.assertLogs(processor.LOG) as logs:
+            self.assertEqual(processor.publish(envelope, events, config), 11)
+        self.assertIn('{"stage": "event-published", "waf_log_id": "10", "event_id": "event-10"}', logs.output[-1])
         self.assertEqual([len(call.kwargs["Entries"]) for call in events.put_events.call_args_list], [10, 1])
         entry = events.put_events.call_args.kwargs["Entries"][0]
         pattern = json.loads((ROOT / "terraform/modules/a1/sqli-pattern.json").read_text())
         self.assertIn(entry["Source"], pattern["source"])
         self.assertIn(entry["DetailType"], pattern["detail-type"])
         self.assertIn(json.loads(entry["Detail"])["ip_version"], pattern["detail"]["ip_version"])
-        events.put_events.return_value = {"FailedEntryCount": 1}
+        events.put_events.side_effect = None
+        events.put_events.return_value = {"FailedEntryCount": 1, "Entries": [{} for _ in range(10)]}
         with self.assertRaises(RuntimeError):
             processor.publish(envelope, events, config)
 
@@ -195,3 +201,27 @@ class ResponderTests(unittest.TestCase):
         client.invoke.return_value = {"StatusCode": 400}
         with self.assertRaises(RuntimeError):
             unblock.forward(event, client, "block")
+
+    def test_expiry_audit_links_delivery_and_records_actual_removal_only(self):
+        detection = {"source": "innovatech.cs2.waf", "detail-type": "SQLInjectionDetected",
+                     "id": "event-1", "detail": {**self.detail, "log_id": "waf-1"}}
+        with self.assertLogs(mutator.LOG) as block_logs:
+            self.responder.dispatch(detection)
+        schedule = self.scheduler.schedules.pop(self.name)
+        payload = json.loads(schedule["Target"]["Input"])
+        self.assertTrue(payload["lease_id"])
+        self.assertEqual(payload["event_id"], "event-1")
+        self.assertEqual(payload["waf_log_id"], "waf-1")
+        self.assertIn(payload["lease_id"], block_logs.output[0])
+
+        self.now += 300
+        client = Mock()
+        client.invoke.return_value = {"StatusCode": 202}
+        with self.assertLogs(unblock.LOG) as forwarding_logs:
+            unblock.forward(payload, client, "block")
+        self.assertIn(payload["lease_id"], forwarding_logs.output[0])
+        with patch.object(mutator.time, "sleep"), self.assertLogs(mutator.LOG) as expiry_logs:
+            self.responder.expire(payload)
+            self.responder.expire(payload)
+        self.assertIn('"removed": true', expiry_logs.output[0])
+        self.assertIn('"removed": false', expiry_logs.output[1])

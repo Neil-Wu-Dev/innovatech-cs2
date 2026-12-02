@@ -1,11 +1,11 @@
 $ORIGIN cs2.internal.
 $TTL 60
-@           IN SOA ns.cs2.internal. admin.cs2.internal. (1 60 60 86400 60)
+@           IN SOA ns.cs2.internal. admin.cs2.internal. (2 60 60 86400 60)
 @           IN NS ns.cs2.internal.
 ns          IN A 10.73.0.1
 gateway     IN A 10.72.0.10
 monitoring  IN A 10.72.10.10
 soar        IN A 10.72.20.10
-windows     IN A 10.73.0.2
-linux       IN A 10.73.0.3
+client-1    IN A 10.73.0.2
+client-2    IN A 10.73.0.3
 management  IN A 10.73.0.4

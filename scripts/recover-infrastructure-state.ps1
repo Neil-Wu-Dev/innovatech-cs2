@@ -285,7 +285,7 @@ function Repair-Cs2State(
         }
     }
     if (!$blocked) { Assert-Cs2GatewayTopology $comparison $resources }
-    if ($verified) {
+    if ($verified -and !$blocked) {
         if ((Get-FileHash -LiteralPath $State).Hash -cne $originalHash) {
             Stop-Cs2Recovery 'StateMismatch' 'Production state changed during recovery verification.'
         }

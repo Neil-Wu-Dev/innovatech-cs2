@@ -82,8 +82,19 @@ def publish(envelope, events, config):
                             "DetailType": DETAIL_TYPE, "Detail": json.dumps(detail)})
 
     for start in range(0, len(entries), 10):
-        result = events.put_events(Entries=entries[start:start + 10])
-        if result["FailedEntryCount"]:
+        batch = entries[start:start + 10]
+        result = events.put_events(Entries=batch)
+        published = result.get("Entries", [])
+        if len(published) != len(batch):
+            raise RuntimeError("EventBridge did not return one result per entry")
+        for entry, response in zip(batch, published):
+            event_id = response.get("EventId")
+            if event_id and not response.get("ErrorCode"):
+                LOG.info("CS2_AUDIT %s", json.dumps({
+                    "stage": "event-published", "waf_log_id": json.loads(entry["Detail"])["log_id"],
+                    "event_id": event_id,
+                }))
+        if result["FailedEntryCount"] or any(not row.get("EventId") or row.get("ErrorCode") for row in published):
             raise RuntimeError("EventBridge rejected one or more SQLi events")
     return len(entries)
 

@@ -11,7 +11,17 @@ loki.source.journal "ssh" {
   max_age       = "30m"
   labels        = {"source" = "linux_ssh", "host" = "{{ inventory_hostname }}"}
   relabel_rules = loki.relabel.journal.rules
-  forward_to    = [loki.write.cs2.receiver]
+  forward_to    = [loki.process.cs2_validation.receiver]
+}
+
+loki.process "cs2_validation" {
+  forward_to = [loki.write.cs2.receiver]
+  stage.regex {
+    expression = "^(?P<validation_host>cs2-validation-[0-9a-f]{32}) #[1-5] (Failed password for cs2-validation|journal ingestion)$"
+  }
+  stage.labels {
+    values = {host = "validation_host"}
+  }
 }
 
 loki.write "cs2" {

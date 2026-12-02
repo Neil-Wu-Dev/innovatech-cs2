@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Account,
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$Region,
     [Parameter(Mandatory, ParameterSetName = 'Plan')][string]$PlanJson,
+    [Parameter(ParameterSetName = 'Plan')][switch]$AllowReviewedLifecycle,
     [Parameter(ParameterSetName = 'Plan')][switch]$AllowVerifiedOldApiCleanup,
     [Parameter(Mandatory, ParameterSetName = 'State')][string]$StatePath
 )
@@ -102,6 +103,8 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
     $actions = if ($isData) { 'read', 'no-op' } else { 'create', 'update', 'no-op' }
     $actual = $change['actions']
     $safeSingle = $actual -is [array] -and $actual.Count -eq 1 -and $actual[0] -cin $actions
+    $reviewedLifecycle = $AllowReviewedLifecycle -and !$isData -and $actual -is [array] -and
+        (($actual -join ',') -cin @('delete', 'delete,create', 'create,delete'))
     $safeApiRedeploy = (
         $CheckBoundary -and
         $address -ceq 'module.a1.aws_api_gateway_deployment.mock' -and
@@ -128,7 +131,7 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
         $change['before']['rest_api_id'] -ceq '1rxz3t85f1' -and
         $null -eq $change['after']
     )
-    if ((!$safeSingle -and !$safeApiRedeploy -and !$safeOldApiCleanup) -or
+    if ((!$safeSingle -and !$safeApiRedeploy -and !$safeOldApiCleanup -and !$reviewedLifecycle) -or
         $change.Contains('importing') -or $Item.Contains('previous_address')) {
         throw "Unexpected change for ${address}: $($actual -join ', ')"
     }
@@ -141,7 +144,8 @@ function Assert-Resource([System.Collections.IDictionary]$Item, [switch]$CheckBo
             }
         }
     }
-    if ($CheckBoundary -and $address.StartsWith('module.a1.aws_iam_role.', 'Ordinal') -and
+    if ($CheckBoundary -and ($actual -join ',') -cne 'delete' -and
+        $address.StartsWith('module.a1.aws_iam_role.', 'Ordinal') -and
         ($null -eq $change['after'] -or $change['after']['permissions_boundary'] -isnot [string] -or
             $change['after']['permissions_boundary'] -cne $boundary)) {
         throw "CS2 runtime role is missing the approved boundary: $address"

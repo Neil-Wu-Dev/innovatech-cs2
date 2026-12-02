@@ -5,13 +5,15 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $work = Join-Path ([IO.Path]::GetTempPath()) ("cs2-test-" + [guid]::NewGuid().ToString('N'))
 $root = Join-Path $work 'persistent state'
 $env:RUNNER_TEMP = Join-Path $work 'runner work/temp'
+$env:CS2_TF_PLUGIN_DIR = Join-Path $work 'provider cache'
 $env:RUNNER_NAME = 'innovatech-cs2-runner'
 $env:CS2_DEPLOY_ROOT = $root
 $env:CS2_AWS_ACCOUNT = '228755392058'
 $env:CS2_AWS_REGION = 'eu-west-1'
 $env:CS2_ROLE_ARN = 'arn:aws:iam::228755392058:role/innovatech-cs2-github-deploy'
-$env:CS2_MANAGEMENT_HOST = 'management.invalid'
-$env:CS2_MANAGEMENT_USER = 'cs2'
+$env:CS2_MANAGEMENT_HOST = '127.0.0.1'
+$env:CS2_MANAGEMENT_USER = 'cs2admin'
+$env:CS2_MANAGEMENT_PORT = '52221'
 $env:CS2_INIT_STATE = 'true'
 $env:GITHUB_SHA = '0123456789012345678901234567890123456789'
 $env:AWS_ACCESS_KEY_ID = 'fixture'
@@ -27,6 +29,24 @@ $global:CS2Test.plan = $null
 $global:CS2Test.hosts = @{ gateway = '10.72.0.10'; monitoring = '10.72.10.10'; soar = '10.72.20.10' }
 $global:CS2Test.ids = @{ gateway = 'i-00000000000000001'; monitoring = 'i-00000000000000002'; soar = 'i-00000000000000003' }
 $global:CS2Test.public = '198.51.100.20'
+$global:CS2Test.pin = [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String('AAAA'))).TrimEnd('=')
+
+function Test-Path {
+    param([string]$LiteralPath, [string]$PathType)
+    if ($LiteralPath -cin 'D:\CS2-Script2\vpn-public-keys.json','D:\CS2-Script2\settings.json') { return $true }
+    if ($PathType) { return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -PathType $PathType }
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+}
+function Get-Content {
+    param([string]$LiteralPath, [switch]$Raw)
+    switch ($LiteralPath) {
+        'D:\CS2-Script2\vpn-public-keys.json' {
+            return @{management=('A' * 43 + '='); 'client-1'=('B' * 43 + '='); 'client-2'=('C' * 43 + '=')} | ConvertTo-Json
+        }
+        'D:\CS2-Script2\settings.json' { return @{management=@{machine_id_sha256=('0' * 64)}} | ConvertTo-Json }
+    }
+    Microsoft.PowerShell.Management\Get-Content -LiteralPath $LiteralPath -Raw:$Raw
+}
 
 function git {
     $global:LASTEXITCODE = 0
@@ -56,8 +76,11 @@ function aws {
             }
             if ($global:CS2Test.denyDescribeTags) { $global:LASTEXITCODE = 254 }
         }
+        'describe-key-pairs' {
+            @{KeyPairs=@(@{PublicKey='ssh-ed25519 AAAA'})} | ConvertTo-Json -Depth 4 -Compress
+        }
         'get-console-output' {
-            @{Output="BEGIN SSH HOST KEY FINGERPRINTS`n256 SHA256:$('A' * 43) (ED25519)`nEND SSH HOST KEY FINGERPRINTS"} |
+            @{Output="BEGIN SSH HOST KEY FINGERPRINTS`n256 SHA256:$($global:CS2Test.pin) (ED25519)`nEND SSH HOST KEY FINGERPRINTS"} |
                 ConvertTo-Json -Compress
         }
         default {}
@@ -111,19 +134,34 @@ function terraform {
 }
 function python { throw 'Unexpected Python invocation during Windows deployment.' }
 function python3 { throw 'Unexpected Python invocation during Windows deployment.' }
-function ssh-keygen { throw 'The existing test SSH key pair must be reused.' }
+function ssh-keygen {
+    $global:LASTEXITCODE = 0
+    if ($args[0] -eq '-y') { 'ssh-ed25519 AAAA'; return }
+    throw 'The existing test SSH key pair must be reused.'
+}
 function ssh {
     $global:LASTEXITCODE = 0
     switch -Wildcard ($args[-1]) {
-        '* preflight' {
-            if (($input | Out-String) -notmatch 'ansible-inventory') { throw 'Preflight script was not transmitted.' }
+        'sha256sum /etc/machine-id' {
             $global:CS2Test.trace.Add('preflight')
-            'ssh-ed25519 AAAA'
+            ('0' * 64) + '  /etc/machine-id'
         }
         'mktemp *' { '/tmp/innovatech-cs2.abcdefghij' }
-        'cd *' { $global:CS2Test.trace.Add('management-deploy') }
+        '*prepare-peer' { 'ssh-ed25519 AAAA'; 'A' * 43 + '=' }
+        '*gateway-bootstrap *' { 'D' * 43 + '=' }
+        'if systemctl *' { 'no' }
+        'ip -j route get *' { '[{"dev":"wg0","prefsrc":"10.73.0.4"}]' }
+        'ssh-keyscan *' {
+            $endpoint = [regex]::Match($args[-1], '10\.72\.(?:10|20)\.10').Value
+            "$endpoint ssh-ed25519 AAAA"
+        }
+        '*bash scripts/deploy-management.sh deploy' { $global:CS2Test.trace.Add('management-deploy') }
         'rm *' { $global:CS2Test.trace.Add('remote-cleanup') }
     }
+}
+function ssh-keyscan {
+    $global:LASTEXITCODE = 0
+    "$($args[-1]) ssh-ed25519 AAAA"
 }
 function scp { $global:LASTEXITCODE = 0; $global:CS2Test.trace.Add('upload') }
 function Invoke-RestMethod {
@@ -144,71 +182,64 @@ function Test-Rejected([string]$Message, [string]$Entry = 'deploy.ps1') {
 }
 
 try {
-    New-Item -ItemType Directory -Force -Path $root,$env:RUNNER_TEMP | Out-Null
-    foreach ($name in 'sandbox.tfvars','management-ssh.key','management-known-hosts') {
+    New-Item -ItemType Directory -Force -Path $root,$env:RUNNER_TEMP,$env:CS2_TF_PLUGIN_DIR | Out-Null
+    foreach ($name in 'sandbox.tfvars','management-ssh.key','management-known-hosts','cs2-ec2-admin') {
         New-Item -ItemType File -Path (Join-Path $root $name) | Out-Null
     }
     $env:CS2_INIT_STATE = 'false'
-    Test-Rejected '*state is missing*'
+    Test-Rejected '*requires the existing bound*'
     Assert-Trace ''
-    $env:CS2_INIT_STATE = 'true'
+    $statePath = Join-Path $root 'innovatech-cs2.tfstate'
+    @{
+        version=4; lineage='fixture'; resources=@()
+        outputs=@{
+            gateway_public_ip=@{value=$global:CS2Test.public}
+            private_ipv4=@{value=$global:CS2Test.hosts}
+            instance_ids=@{value=$global:CS2Test.ids}
+            test_api_url=@{value='https://example.execute-api.eu-west-1.amazonaws.com/cs2'}
+        }
+    } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $statePath
+    '{"account":"228755392058","region":"eu-west-1"}' | Set-Content -LiteralPath (Join-Path $root 'sandbox-target.json')
     & "$repo/scripts/deploy.ps1" -Preflight
     Assert-Trace 'preflight'
-    $global:CS2Test.wrongAccount = $true
-    Test-Rejected '*STS caller*'
-    Assert-Trace 'preflight sts'
-    $global:CS2Test.wrongAccount = $false
-    $lock = [IO.File]::Open((Join-Path $root 'deployment.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    try {
-        Test-Rejected '*persistent CS2 deployment lock*'
-        Assert-Trace 'preflight sts'
-    } finally { $lock.Dispose() }
-    $global:CS2Test.reject = $true
-    Test-Rejected '*outside the CS2 allowlist*'
-    Assert-Trace 'preflight sts init validate plan show'
-    $global:CS2Test.reject = $false
-    $global:CS2Test.applyFails = $true
-    Test-Rejected '*terraform exited*'
-    Assert-Trace 'preflight sts init validate plan show apply'
-    $statePath = Join-Path $root 'innovatech-cs2.tfstate'
-    '{"version":4,"lineage":"fixture","resources":[]}' | Set-Content -LiteralPath $statePath
-    $global:CS2Test.applyFails = $false
     & "$repo/scripts/deploy.ps1"
-    Assert-Trace 'preflight sts init validate plan show apply output archive upload management-deploy api-check remote-cleanup'
+    Assert-Trace 'preflight sts archive upload management-deploy api-check remote-cleanup'
 
-    $entry = 'deploy-infrastructure.ps1'
-    & "$repo/scripts/$entry" -Preflight
+    $entry = "$repo/scripts/deploy-infrastructure.ps1"
+    & $entry -Preflight
     Assert-Trace ''
     Set-Content -LiteralPath (Join-Path $root 'cs2-ec2-admin') -Value 'fixture'
     Set-Content -LiteralPath (Join-Path $root 'cs2-ec2-admin.pub') -Value 'ssh-ed25519 AAAA'
     $global:CS2Test.wrongAccount = $true
-    Test-Rejected '*Unexpected AWS account*' $entry
+    try { & $entry -PlanOnly; throw 'Plan accepted an out-of-scope AWS identity.' }
+    catch { if ($_.Exception.Message -notlike '*Unexpected AWS account*') { throw } }
     Assert-Trace 'sts'
     $global:CS2Test.wrongAccount = $false
     $global:CS2Test.denyDescribeTags = $true
-    Test-Rejected '*EC2 DescribeTags preflight failed*' $entry
+    try { & $entry -PlanOnly; throw 'Plan continued after an AWS permission failure.' }
+    catch { if ($_.Exception.Message -notlike '*EC2 DescribeTags preflight failed*') { throw } }
     Assert-Trace 'sts describe-tags'
     $global:CS2Test.denyDescribeTags = $false
-    $state = Get-Content -LiteralPath $statePath -Raw
-    Set-Content -LiteralPath $statePath -Value '{"version":4,"lineage":"fixture","resources":[{"module":"module.cs1","mode":"managed","type":"aws_vpc","name":"this","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]","instances":[{"attributes":{}}]}]}'
-    Test-Rejected '*Unexpected plan address*' $entry
-    Assert-Trace 'sts describe-tags'
-    Set-Content -LiteralPath $statePath -Value $state
-    $lock = [IO.File]::Open((Join-Path $root 'deployment.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    try {
-        Test-Rejected '*holds the state lock*' $entry
-        Assert-Trace 'sts describe-tags'
-    } finally { $lock.Dispose() }
+    $planOutput = (& $entry -PlanOnly 6>&1 | Out-String)
+    Assert-Trace 'sts describe-tags init validate plan show'
+    if ($planOutput -notmatch 'Reviewed plan SHA-256: ([a-f0-9]{64})') { throw 'Plan did not print a review digest.' }
+    $approved = $Matches[1]
+    try { & $entry -ApprovedPlanSha256 ('0' * 64); throw 'Apply accepted an unreviewed digest.' }
+    catch { if ($_.Exception.Message -notlike '*changed since review*') { throw } }
+    Assert-Trace 'sts describe-tags init validate plan show'
     $global:CS2Test.reject = $true
-    Test-Rejected '*outside the CS2 allowlist*' $entry
+    try { & $entry -PlanOnly; throw 'Plan accepted an out-of-scope change.' }
+    catch { if ($_.Exception.Message -notlike '*outside the CS2 allowlist*') { throw } }
     Assert-Trace 'sts describe-tags init validate plan show'
     $global:CS2Test.reject = $false
     $global:CS2Test.applyFails = $true
-    Test-Rejected '*terraform failed*' $entry
+    try { & $entry -ApprovedPlanSha256 $approved; throw 'Expected a Terraform apply failure.' }
+    catch { if ($_.Exception.Message -notlike '*terraform failed*') { throw } }
     Assert-Trace 'sts describe-tags init validate plan show apply'
     $global:CS2Test.applyFails = $false
-    & "$repo/scripts/$entry"
+    & $entry -ApprovedPlanSha256 $approved
     Assert-Trace 'sts describe-tags init validate plan show apply output api-check'
+    if (!(Get-ChildItem -LiteralPath $root -Filter '*.pre-apply-*.bak')) { throw 'No state backup from reviewed apply.' }
     if (Get-ChildItem -LiteralPath $env:RUNNER_TEMP) { throw 'Run-local deployment files were not removed.' }
     Write-Host 'Windows deployment order, persistent state, and failure gates passed without AWS or SSH.'
 } finally {

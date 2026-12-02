@@ -1,28 +1,33 @@
 """Discover and manage explicitly selected, persistent CS2 guests."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
+import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 from .auth import EvidenceError
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "tests/e2e/.local/settings.json"
 VM_ROOT = ROOT.with_name(ROOT.name + "-vms")
-ROLES = ("management", "windows", "linux")
+ROLES = ("management", "client-1", "client-2")
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 ROLE_NAMES = {"management": {"management", "management-vm", "mgmt", "mgmt-vm"},
-              "windows": {"windows", "windows-vm"}, "linux": {"linux", "linux-vm"}}
+              "client-1": {"client-1", "client-1-vm"}, "client-2": {"client-2", "client-2-vm"}}
 
 
-def command(*args, timeout=20):
+def command(*args, timeout=20, environment=None):
     try:
         result = subprocess.run(args, capture_output=True, timeout=timeout, check=False,
-                                env={k: v for k, v in os.environ.items() if not k.upper().startswith("AWS_")})
+                                env={**{k: v for k, v in os.environ.items() if not k.upper().startswith("AWS_")},
+                                     **(environment or {})})
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EvidenceError(f"{Path(args[0]).name} could not run ({type(exc).__name__}).") from exc
     raw = result.stdout
@@ -57,16 +62,27 @@ def load_settings(path):
         raise EvidenceError("The local CS2 settings file is missing or invalid.") from exc
 
 
-def virtualbox(tool):
-    for line in command(tool, "list", "vms").splitlines():
+def vbox_environment(settings):
+    home = settings.get("virtualbox", {}).get("user_home")
+    if not home:
+        return {}
+    if not Path(home).is_absolute() or not Path(home).is_dir():
+        raise EvidenceError("The configured VirtualBox registry directory does not exist.")
+    return {"VBOX_USER_HOME": home}
+
+
+def virtualbox(tool, settings):
+    env = vbox_environment(settings)
+    for line in command(tool, "list", "vms", environment=env).splitlines():
         match = re.fullmatch(r'"(.*)" \{([0-9a-fA-F-]+)\}', line)
         if not match or not UUID.fullmatch(match[2]):
             continue
         name, vm_id = match.groups()
-        info = command(tool, "showvminfo", vm_id, "--machinereadable")
-        properties = dict(re.findall(r'^(VMState|CfgFile)="(.*)"$', info, re.M))
+        info = command(tool, "showvminfo", vm_id, "--machinereadable", environment=env)
+        properties = dict(re.findall(r'^(VMState|CfgFile)="(.*)"\r?$', info, re.M))
+        path = properties.get("CfgFile")
         yield {"id": vm_id, "name": name, "state": properties.get("VMState", "unknown"),
-               "path": properties.get("CfgFile")}
+               "path": path.replace("\\\\", "\\") if path and os.name == "nt" else path}
 
 
 def vmware(tool, settings):
@@ -88,7 +104,8 @@ def vmware(tool, settings):
 
 
 def inventory(settings):
-    vbox = executable("VBoxManage", "Oracle/VirtualBox/VBoxManage.exe")
+    configured_vbox = settings.get("virtualbox", {}).get("executable")
+    vbox = (configured_vbox if configured_vbox else executable("VBoxManage", "Oracle/VirtualBox/VBoxManage.exe"))
     workstation = executable("vmrun", "VMware/VMware Workstation/vmrun.exe")
     ps = executable("powershell.exe") if os.name == "nt" else None
     providers = {
@@ -118,7 +135,7 @@ def inventory(settings):
                 providers["hyperv"]["vms"] = json.loads(response.partition("\n")[2])
         except (EvidenceError, ValueError):
             providers["hyperv"]["error"] = "Hyper-V availability or inventory could not be verified."
-    for provider, loader in (("virtualbox", lambda: virtualbox(vbox)), ("vmware", lambda: vmware(workstation, settings))):
+    for provider, loader in (("virtualbox", lambda: virtualbox(vbox, settings)), ("vmware", lambda: vmware(workstation, settings))):
         if providers[provider]["tool"]:
             try:
                 providers[provider]["vms"] = list(loader())
@@ -150,6 +167,93 @@ def selected(settings, providers, role):
     return {"role": role, "state": "unavailable" if provider.get("error") or not provider.get("tool") else "missing"}
 
 
+def auto_bind(settings, providers, path):
+    """Persist unique, explicitly CS2-named guests and leave existing bindings alone."""
+    bindings = dict(settings.get("vms", {}))
+    changed = False
+    for role in ROLES:
+        if bindings.get(role, {}).get("id"):
+            continue
+        candidates = [
+            item for item in selected(settings, providers, role).get("candidates", [])
+            if re.sub(r"[ _]+", "-", item["name"].lower()).startswith(("cs2-", "innovatech-cs2-"))
+        ]
+        if len(candidates) != 1:
+            continue
+        candidate = candidates[0]
+        proposed = {**bindings, role: {"provider": candidate["provider"], "id": candidate["id"]}}
+        if "provider" in selected({"vms": proposed}, providers, role):
+            bindings = proposed
+            changed = True
+    if not changed:
+        return settings
+
+    updated = {**settings, "vms": bindings}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = handle.name
+        json.dump(updated, handle, indent=2)
+        handle.write("\n")
+    try:
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return updated
+
+
+def create_guest(settings, path, role, ova, expected_hash, confirm=False):
+    """Import one approved single-guest VirtualBox appliance into the CS2 VM directory."""
+    if not confirm:
+        raise EvidenceError("Creating a VM requires explicit --execute.")
+    providers = inventory(settings)
+    existing = selected(settings, providers, role)
+    if "provider" in existing or existing.get("candidates") or existing["state"] != "unbound":
+        raise EvidenceError(f"{role} already has a binding or candidate; reuse it instead of creating a duplicate.")
+    provider = providers["virtualbox"]
+    if not provider.get("tool") or provider.get("error"):
+        raise EvidenceError("A working VirtualBox installation is required to import a CS2 OVA.")
+    if not ova or ova.suffix.lower() != ".ova" or not ova.is_file() or not re.fullmatch(r"[a-fA-F0-9]{64}", expected_hash or ""):
+        raise EvidenceError("Specify an approved bootable CS2 OVA and its trusted SHA-256.")
+    with ova.open("rb") as media:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: media.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected_hash.lower():
+        raise EvidenceError("The CS2 OVA SHA-256 differs from the approved digest.")
+    try:
+        with tarfile.open(ova, "r:") as archive:
+            descriptors = [entry for entry in archive if entry.isfile() and entry.name.lower().endswith(".ovf")]
+            if len(descriptors) != 1 or descriptors[0].size > 1024 * 1024:
+                raise EvidenceError("The appliance must contain exactly one bounded OVF descriptor.")
+            with archive.extractfile(descriptors[0]) as descriptor:
+                root = ET.fromstring(descriptor.read())
+    except (OSError, tarfile.TarError, ET.ParseError) as exc:
+        raise EvidenceError("The appliance OVF descriptor could not be verified.") from exc
+    systems = [element for element in root.iter() if element.tag.rsplit("}", 1)[-1] == "VirtualSystem"]
+    if len(systems) != 1:
+        raise EvidenceError("The appliance must contain exactly one virtual system.")
+    name = f"cs2-{role}"
+    if VM_ROOT.is_symlink() or VM_ROOT.resolve() != VM_ROOT or (VM_ROOT / name).exists():
+        raise EvidenceError("The CS2 VM storage location is redirected or already in use.")
+    import_args = (provider["tool"], "import", str(ova.resolve()), "--vsys=0", f"--vmname={name}",
+                   f"--basefolder={VM_ROOT}")
+    env = vbox_environment(settings)
+    command(*import_args, "--dry-run", timeout=60, environment=env)
+    VM_ROOT.mkdir(parents=True, exist_ok=True)
+    command(*import_args, timeout=1800, environment=env)
+    observed = inventory(settings)
+    candidates = selected(settings, observed, role).get("candidates", [])
+    matches = [item for item in candidates if item["name"] == name and item["provider"] == "virtualbox"
+               and item.get("path") and Path(item["path"]).resolve().is_relative_to(VM_ROOT / name)]
+    if len(matches) != 1:
+        raise EvidenceError("The imported VM could not be verified under the expected CS2 storage path.")
+    updated = auto_bind(settings, observed, path)
+    created = selected(updated, observed, role)
+    if created.get("id") != matches[0]["id"]:
+        raise EvidenceError("The imported CS2 guest could not be uniquely bound.")
+    return created
+
+
 def change(settings, role, action, confirm=False):
     if action not in {"start", "shutdown"} or not confirm:
         raise EvidenceError("Lifecycle operations require explicit --execute.")
@@ -168,7 +272,8 @@ def change(settings, role, action, confirm=False):
     tool = providers[vm["provider"]]["tool"]
     vm_id = vm["id"]
     if vm["provider"] == "virtualbox":
-        command(tool, "startvm", vm_id, "--type", "headless") if action == "start" else command(tool, "controlvm", vm_id, "acpipowerbutton")
+        args = ("startvm", vm_id, "--type", "headless") if action == "start" else ("controlvm", vm_id, "acpipowerbutton")
+        command(tool, *args, environment=vbox_environment(settings))
     elif vm["provider"] == "vmware":
         command(tool, "-T", "ws", "start", vm_id, "nogui") if action == "start" else command(tool, "-T", "ws", "stop", vm_id, "soft")
     else:
@@ -180,16 +285,102 @@ def change(settings, role, action, confirm=False):
     return "Action requested. Check status and guest readiness separately."
 
 
-def wait_running(settings, role, timeout, log=print):
+def wait_power_state(settings, role, timeout, *, running, log=print):
+    states = {"running"} if running else {"off", "poweroff", "poweredoff", "not-running"}
+    expected = "running" if running else "powered off"
     deadline = time.monotonic() + timeout
     while True:
         vm = selected(settings, inventory(settings), role)
-        if vm["state"].lower() == "running":
+        if vm["state"].lower() in states:
             return vm
         if vm["state"] in {"missing", "unbound", "unavailable", "ambiguous"} or time.monotonic() >= deadline:
-            raise EvidenceError(f"{role}: {vm['state']}; running state was not verified.")
+            raise EvidenceError(f"{role}: {vm['state']}; {expected} state was not verified.")
         log(f"Waiting for {role} | state={vm['state']} | remaining={max(0, int(deadline - time.monotonic()))}s")
         time.sleep(3)
+
+
+def wait_running(settings, role, timeout, log=print):
+    return wait_power_state(settings, role, timeout, running=True, log=log)
+
+
+
+def bootstrap_identity(settings, role):
+    from .validation import ssh_arguments
+
+    cfg = settings["management"]
+    binding = settings["vms"][role]
+    port = binding.get("ssh_port", cfg.get("ssh_port"))
+    expected = binding.get("hostname") or f"cs2-{role}"
+
+    if cfg["ssh_target"] != "cs2admin@127.0.0.1":
+        raise EvidenceError("Unexpected local SSH target.")
+
+    args = ssh_arguments(cfg, port)
+
+    try:
+        result = subprocess.run(
+            [*args, "hostname; sha256sum /etc/machine-id"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise EvidenceError(f"{role}: SSH connection timed out.") from exc
+
+    if result.returncode:
+        reason = result.stderr.strip().replace("\n", " ")[:350]
+        raise EvidenceError(
+            f"{role}: SSH exit {result.returncode}: {reason}"
+        )
+
+    lines = result.stdout.strip().splitlines()
+
+    if len(lines) != 2 or lines[0].strip() != expected:
+        raise EvidenceError(f"{role}: guest hostname mismatch.")
+
+    if role == "management":
+        if lines[1].split()[0] != cfg["machine_id_sha256"]:
+            raise EvidenceError("Management machine identity mismatch.")
+
+    return args
+
+
+def shutdown_bound_guest(settings, role, log=print):
+    off = {"off", "poweroff", "poweredoff", "not-running"}
+
+    state = selected(settings, inventory(settings), role)["state"].lower()
+
+    if state in off:
+        return
+
+    if state != "running":
+        raise EvidenceError(f"{role}: unexpected shutdown state {state}.")
+
+    # Prefer an authenticated operating-system shutdown.
+    try:
+        args = bootstrap_identity(settings, role)
+        command(
+            *args,
+            "sudo -n systemctl stop wg-quick@wg0 2>/dev/null || true; "
+            "sudo -n systemctl poweroff --no-block",
+            timeout=25
+        )
+        log(f"{role}: Linux shutdown requested.")
+        wait_power_state(settings, role, 30, running=False, log=log)
+        return
+    except EvidenceError as exc:
+        log(f"{role}: graceful SSH shutdown unavailable: {exc}")
+
+    # The guest may already be shutting down.
+    state = selected(settings, inventory(settings), role)["state"].lower()
+
+    if state in off:
+        return
+
+    log(f"{role}: requesting ACPI shutdown.")
+    change(settings, role, "shutdown", confirm=True)
+    wait_power_state(settings, role, 60, running=False, log=log)
 
 
 def wait_ready(settings, role, timeout=60, services=False):
@@ -201,6 +392,15 @@ def wait_ready(settings, role, timeout=60, services=False):
         wait_running(settings, "management", max(0, deadline - time.monotonic()))
     while True:
         try:
+            if role == "management" and not services:
+                args = bootstrap_identity(settings, role)
+                command(*args, "mountpoint -q /boot && mountpoint -q /boot/efi && "
+                        "systemctl is-system-running --quiet", timeout=15)
+                return {
+                    "role": role,
+                    "guest_ready": True,
+                    "management_identity_verified": True
+                }
             mgmt = Management(settings)
             if services:
                 ready = []
@@ -214,28 +414,46 @@ def wait_ready(settings, role, timeout=60, services=False):
             result = mgmt.guest(role)
             if result.get("host") and result.get("system"):
                 return {"role": role, "guest_ready": True, **result}
-        except EvidenceError:
-            pass
+        except EvidenceError as exc:
+            print(f"{role}: readiness pending | {exc}", flush=True)
+            reason = str(exc).lower()
+            if any(item in reason for item in (
+                "host key verification failed",
+                "remote host identification has changed",
+                "identity mismatch",
+                "hostname mismatch",
+                "permission denied"
+            )):
+                raise
+            if time.monotonic() >= deadline:
+                raise EvidenceError(
+                    f"{role}: guest readiness failed: {exc}"
+                ) from exc
         if time.monotonic() >= deadline:
-            raise EvidenceError(f"{role}: expected authorized guest readiness could not be verified.")
+            raise EvidenceError(f"{role}: guest readiness timed out.")
         print(f"Waiting for {role} guest readiness.")
         time.sleep(3)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "plan-create", "start", "shutdown", "wait-running", "wait-ready", "wait-services"),
+    parser.add_argument("action", choices=("status", "bind", "plan-create", "create", "start", "shutdown", "wait-running", "wait-ready", "wait-services"),
                         nargs="?", default="status")
     parser.add_argument("role", choices=ROLES, nargs="?")
     parser.add_argument("--config", type=Path, default=CONFIG)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--ova", type=Path)
+    parser.add_argument("--sha256")
     args = parser.parse_args()
     try:
         settings = load_settings(args.config)
-        if args.action in {"start", "shutdown", "wait-running", "wait-ready", "wait-services"}:
+        if args.action in {"create", "start", "shutdown", "wait-running", "wait-ready", "wait-services"}:
             if not args.role:
                 raise EvidenceError("Select exactly one CS2 guest role.")
-            if args.action == "wait-running":
+            if args.action == "create":
+                print(json.dumps(create_guest(settings, args.config, args.role, args.ova, args.sha256, args.execute),
+                                 indent=2))
+            elif args.action == "wait-running":
                 print(json.dumps(wait_running(settings, args.role, 60), indent=2))
             elif args.action == "wait-ready":
                 print(json.dumps(wait_ready(settings, args.role), indent=2))
@@ -247,6 +465,10 @@ def main():
                 print(change(settings, args.role, args.action, args.execute))
         else:
             providers = inventory(settings)
+            if args.action == "bind":
+                if not args.execute:
+                    raise EvidenceError("Persisting verified bindings requires explicit --execute.")
+                settings = auto_bind(settings, providers, args.config)
             guests = [selected(settings, providers, role) for role in ROLES]
             result = {"providers": providers, "guests": guests, "external_vm_root": str(VM_ROOT)}
             if args.action == "plan-create":

@@ -32,9 +32,10 @@ module "network" {
 }
 
 module "a1" {
-  source      = "../../modules/a1"
-  lambda_dir  = abspath("${path.root}/../../../lambda")
-  archive_dir = abspath("${path.root}/.terraform/cs2-lambda")
+  source                    = "../../modules/a1"
+  lambda_dir                = abspath("${path.root}/../../../lambda")
+  archive_dir               = abspath("${path.root}/.terraform/cs2-lambda")
+  unchanged_lambda_packages = var.unchanged_lambda_packages
 }
 
 output "gateway_public_ip" {

@@ -34,3 +34,13 @@ variable "ssh_public_key" {
   type        = string
   description = "OpenSSH public key dedicated to CS2 EC2 administration."
 }
+
+variable "unchanged_lambda_packages" {
+  type = map(object({
+    filename         = string
+    source_code_hash = string
+    code_sha256      = string
+  }))
+  default     = {}
+  description = "Existing Lambda package inputs retained after verifying equivalent deployed handler sources."
+}

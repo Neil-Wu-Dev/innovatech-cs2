@@ -12,20 +12,27 @@ Python 3.10+ and AWS CLI v2 are required. The network and monitoring tools also 
 
 ## Guest binding
 
-Use the [settings template](settings.example.json) in the ignored `tests/e2e/.local/settings.json` or pass `--config PATH`. Bind each role to the confirmed provider and VM ID. Use the VM UUID for VirtualBox and Hyper-V or the existing absolute VMX path for VMware. Supply the Management VM's authorized SSH target, verified known-hosts file, SHA-256 hash of its machine ID, and the path to its existing Ansible inventory. The optional SSH identity file refers to an existing local key. Use the Management VM's configured Ansible vault and certificate trust for WinRM. The template contains no credentials.
+Use the [settings template](settings.example.json) in the ignored `tests/e2e/.local/settings.json` or pass `--config PATH`. Bind Management, Client 1 and Client 2 to their VM IDs. Supply the Management VM's SSH target and port, verified known-hosts file, SHA-256 hash of its machine ID, and the path to its Ansible inventory. Bind the clients to `10.73.0.2` and `10.73.0.3` in that inventory and pin their SSH host keys on Management. For a non-default VirtualBox installation, set the executable and isolated registry paths in `virtualbox`.
 
 Inspect inventory and a read-only creation plan:
 
 ```powershell
 python -m tests.e2e.common.vm status
+python -m tests.e2e.common.vm bind --execute
 python -m tests.e2e.common.vm plan-create
 python tests/e2e/network/run.py --inventory-only
 python tests/e2e/monitoring-soar/run.py --inventory-only
 ```
 
-Guests are reused at their current storage path. The creation plan places prospective new guests under the repository's sibling `innovatech-cs2-vms` directory. It requires a verified hypervisor, installation media, licensing, and the approved CS2 network configuration before provisioning. WSL inventory is informational and its distributions do not substitute for the three guests.
+Guests are reused at their current storage path. Automatic binding requires a unique VM with an explicit CS2 name. A missing guest can be imported from an approved single-guest VirtualBox appliance using `python -m tests.e2e.common.vm create ROLE --ova PATH --sha256 HASH --execute`. It must have an approved guest setup and license. Copies are placed under the repository's sibling `innovatech-cs2-vms` directory. WSL inventory is informational and its distributions do not substitute for the three guests.
 
-The test applications leave guest power state alone. An explicitly bound guest can be managed separately:
+Network and Monitoring start the three explicitly bound guests, start their provisioned local WireGuard interfaces, and gracefully shut down the guests at the end of the run. The inventory-only option leaves guest power state alone:
+
+```powershell
+python tests/e2e/network/run.py --start-vms
+```
+
+An explicitly bound guest can be managed separately:
 
 ```powershell
 python -m tests.e2e.common.vm start management --execute
@@ -40,9 +47,9 @@ python -m tests.e2e.common.vm shutdown management --execute
 
 The independent archives are under `test-artifacts/waf-e2e`, `test-artifacts/network-e2e` and `test-artifacts/monitoring-soar-e2e`. Open the absolute HTML path printed at completion. Results with unmet prerequisites or insufficient evidence exit nonzero. Application evidence selects known metadata and avoids raw credentials, WireGuard keys, and log messages.
 
-The network module checks AWS instances, the Management VPN path, active Gateway routes, private readiness endpoints, and guest OS identities. Independently authorized deny-path evidence is required for complete segmentation and public exposure acceptance. The monitoring module checks Alloy service state and configuration digests, fresh host metrics, recent guest logs, and live Grafana data when an approved read path is available. Grafana rendering requires a separate UI observation.
+The network module checks AWS instances, the Management VPN path, active Gateway routes, private readiness endpoints, and three Ubuntu 24.04 guest identities. Ansible must reach both clients over WireGuard. The public-side verification uses the verified CS2 Gateway's public address and only the four configured private service ports. It runs from the Windows hypervisor host's physical network interface and requires successful TCP 22 as a positive control before interpreting denials. The monitoring module checks Alloy service state and configuration digests, fresh host metrics, recent guest logs, and live Grafana data when an approved read path is available. Grafana rendering requires a separate UI observation.
 
-The deployed Windows input selects Security event 4625 and the Linux input selects SSH journal messages. Existing security fixtures can trigger actual alerts and notifications. The runner records observable alerts and responder metrics. An isolated correlated event source and incident-level access are required to verify delivery, execution, notification, and incident recording. Recent logs and aggregate counts do not prove those outcomes.
+The Ubuntu clients use the Linux Alloy input for SSH journal messages. Existing security fixtures can trigger actual alerts and notifications. The runner records observable alerts and responder metrics. An isolated correlated event source and incident-level access are required to verify delivery, execution, notification, and incident recording.
 
 Offline regression commands:
 

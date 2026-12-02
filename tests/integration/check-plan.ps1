@@ -44,6 +44,12 @@ foreach ($actions in @(@('delete'), @('create', 'delete'), @('delete', 'create')
     $change.actions = $actions
     Assert-Rejected { Invoke-Guard } '*Unexpected change*'
 }
+foreach ($actions in @(@('delete'), @('create', 'delete'), @('delete', 'create'))) {
+    $change.actions = $actions
+    & $guard -Account $account -Region $region -AllowReviewedLifecycle -PlanJson (ConvertTo-Json $plan -Depth 16)
+}
+$change.actions = @('forget')
+Assert-Rejected { & $guard -Account $account -Region $region -AllowReviewedLifecycle -PlanJson (ConvertTo-Json $plan -Depth 16) } '*Unexpected change*'
 $change.actions = @('update')
 $change.importing = @{ id = 'foreign-id' }
 Assert-Rejected { Invoke-Guard } '*Unexpected change*'

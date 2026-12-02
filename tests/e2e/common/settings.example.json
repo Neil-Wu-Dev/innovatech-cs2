@@ -1,14 +1,20 @@
 {
   "vms": {
-    "management": {"provider": "", "id": ""},
-    "windows": {"provider": "", "id": ""},
-    "linux": {"provider": "", "id": ""}
+    "management": {"provider": "", "id": "", "hostname": "cs2-management", "ssh_port": 52221},
+    "client-1": {"provider": "", "id": "", "hostname": "cs2-client-1", "ssh_port": 52222},
+    "client-2": {"provider": "", "id": "", "hostname": "cs2-client-2", "ssh_port": 52223}
   },
+  "virtualbox": {"executable": "", "user_home": ""},
   "management": {
     "ssh_target": "",
+    "ssh_port": 22,
     "known_hosts_file": "",
     "identity_file": "",
     "machine_id_sha256": "",
-    "ansible_inventory": ""
+    "ansible_inventory": "",
+    "grafana_headers_file": "",
+    "shuffle_headers_file": "",
+    "shuffle_workflow_id": "",
+    "controlled_alert": false
   }
 }

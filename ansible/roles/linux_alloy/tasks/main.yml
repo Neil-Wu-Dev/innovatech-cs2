@@ -32,8 +32,8 @@
     mode: "0640"
     validate: /usr/bin/alloy validate %s
   notify: Restart Alloy
-- name: Enable Alloy on boot
+- name: Reconcile Alloy lifecycle
   ansible.builtin.systemd_service:
     name: alloy
-    enabled: true
+    enabled: "{{ cs2_alloy_autostart | default(true) | bool }}"
     state: started

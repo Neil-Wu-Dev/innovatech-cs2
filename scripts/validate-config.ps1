@@ -74,7 +74,8 @@ Assert-Workflow $deploy '(?m)^      id-token: write\s*$'
 Assert-Workflow $deploy '(?m)^      CS2_AWS_ACCOUNT: \$\{\{ vars\.AWS_ACCOUNT_ID \}\}\s*$'
 Assert-Workflow $deploy '(?m)^      CS2_INIT_STATE: \$\{\{ inputs\.initialize_state \}\}\s*$'
 Assert-Workflow $deploy '(?m)^        run: \./scripts/deploy-infrastructure\.ps1 -Preflight\s*$'
-Assert-Workflow $deploy '(?m)^        run: \./scripts/deploy-infrastructure\.ps1\s*$'
+Assert-Workflow $deploy '(?m)^            \./scripts/deploy-infrastructure\.ps1 -PlanOnly\s*$'
+Assert-Workflow $deploy '(?m)^            \./scripts/deploy-infrastructure\.ps1 -ApprovedPlanSha256 \$env:CS2_APPROVED_PLAN_SHA256\s*$'
 $oidc = [regex]::Matches($deploy, '(?m)^        uses: aws-actions/configure-aws-credentials@[^\r\n]+\r?\n        with:\r?\n(?:^ {10}[^\r\n]+\r?\n)+')
 if ($oidc.Count -ne 1) { throw 'Expected one AWS OIDC authentication step.' }
 Assert-Workflow $oidc[0].Value '(?m)^          role-to-assume: \$\{\{ vars\.AWS_ROLE_ARN \}\}\s*$'

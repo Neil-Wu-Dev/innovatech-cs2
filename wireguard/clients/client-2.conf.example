@@ -1,0 +1,12 @@
+# Managed by CS2 Script 2
+[Interface]
+Address = 10.73.0.3/32
+PrivateKey = REPLACE_CLIENT_2_PRIVATE_KEY
+PostUp = resolvectl dns %i 10.73.0.1; resolvectl domain %i '~cs2.internal'; resolvectl default-route %i false
+PreDown = resolvectl revert %i
+
+[Peer]
+PublicKey = REPLACE_SERVER_PUBLIC_KEY
+Endpoint = REPLACE_GATEWAY_PUBLIC_IP:51820
+AllowedIPs = 10.72.0.0/16, 10.73.0.0/24
+PersistentKeepalive = 25

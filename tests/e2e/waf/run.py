@@ -1,17 +1,16 @@
-"""Collect read-only CS2 WAF evidence and run a benign health check."""
+"""Run CS2 WAF end-to-end validation against the verified Sandbox endpoint."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import ipaddress
 import json
-import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
+import shlex
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
@@ -26,6 +25,16 @@ POLL_INTERVAL = 5
 LOG_TIMEOUT = 60
 BLOCK_TIMEOUT = 90
 UNBLOCK_GRACE = 240
+RECOVERY_WINDOW = 180
+INDEPENDENT_CLIENT_CASE = 7
+INDEPENDENT_CLIENT_SKIP = "AWS Sandbox IAM restrictions prevent provisioning or attaching the independent client's SSM instance profile."
+AUDIT_GROUPS = {
+    "event-processor": {"event-published"},
+    "block-ip": {"event-handled", "ip-blocked", "ip-expired"},
+    "unblock-ip": {"expiry-forwarded"},
+}
+AUDIT_FIELDS = {"stage", "waf_log_id", "event_id", "lease_id", "schedule_name", "expires_at", "removed",
+                "outcome", "lease_event_id", "lease_waf_log_id"}
 FILES = (
     "http-responses.json", "waf-events.json", "lambda-events.json",
     "eventbridge-evidence.json", "ipset-transitions.json", "scheduler-evidence.json",
@@ -48,7 +57,6 @@ LIMITATIONS = {
     4: "Lambda publication logs do not include the WAF event ID.",
     5: "Target configuration does not prove a specific event was delivered.",
     6: "A single IP Set snapshot does not establish an incident-specific block transition.",
-    7: "No independent public client was exercised.",
     8: "No incident-correlated scheduler invocation or lease was established.",
     9: "A single IP Set snapshot does not establish automatic unblocking.",
     10: "A health response alone does not establish recovery from an earlier block.",
@@ -74,32 +82,56 @@ class Run(EvidenceRun):
         super().__init__(root, "waf-e2e", "01 / WAF Security Validation",
                          [(f"TC-{index:02}", name, expected) for index, (name, expected) in enumerate(CASES, 1)],
                          FILES, LIMITATIONS, scope="AWS WAF / API Gateway to CloudWatch, Lambda, EventBridge and Scheduler.",
-                         method="Benign health probes and read-only AWS observations.")
-        self.context["mode"] = "read-only AWS evidence and benign health probe"
+                         method="User-supplied test request, benign health probes and AWS evidence.")
+        self.context["mode"] = "CS2 validation"
+        self.result(INDEPENDENT_CLIENT_CASE, "SKIPPED", INDEPENDENT_CLIENT_SKIP, time.monotonic())
 
 
 def authenticate():
     return authenticate_with(Aws)
 
+# PASTE THE COMPLETE AWS TEST EXAMPLE BETWEEN THE TRIPLE QUOTES BELOW.
+# This is text, not executable shell code. The URL is supplied by discover().
+OFFICIAL_TEST_EXAMPLE = r"""
+read -r -p "API Invoke URL: " API_URL
 
-def discover(aws, state_path=None):
-    output_url = None
-    if state_path:
+curl -i -G "$API_URL" \
+  --data-urlencode "user='AND 1=1;"
+"""
+
+
+def parse_official_example(example):
+    """Accept only the documented single GET example shape, not arbitrary shell."""
+    lines = [line.strip() for line in example.strip().splitlines() if line.strip()]
+    if lines and lines[0].startswith("read "):
+        if lines[0] != 'read -r -p "API Invoke URL: " API_URL':
+            raise EvidenceError("Unexpected input prompt in the test example.")
+        lines.pop(0)
+    if not lines:
+        raise EvidenceError("The official test example is empty.")
+    command = " ".join(line[:-1].rstrip() if line.endswith("\\") else line for line in lines)
+    try:
+        parts = shlex.split(command, posix=True)
+    except ValueError as exc:
+        # The supplied excerpt may omit its final double quote. Treat that
+        # narrowly defined case as text, never as a shell command.
         try:
-            output_url = json.loads(state_path.read_text(encoding="utf-8-sig"))["outputs"]["test_api_url"]["value"]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise EvidenceError("The selected Terraform State does not contain test_api_url.") from exc
-        pattern = rf"https://([a-z0-9]+)\.execute-api\.{re.escape(REGION)}\.amazonaws\.com/cs2/?"
-        match = re.fullmatch(pattern, output_url) if isinstance(output_url, str) else None
-        if not match:
-            raise EvidenceError("Terraform State does not identify a regional CS2 endpoint.")
-        expected_api_id = match.group(1)
-        api = aws("apigateway", "get-rest-api", "--rest-api-id", expected_api_id)
-        if api.get("id") != expected_api_id:
-            raise EvidenceError("The live API does not match the Terraform output.")
-        apis = [api]
-    else:
-        apis = aws("apigateway", "get-rest-apis").get("items", [])
+            if not re.fullmatch(r'curl -i -G "\$API_URL" --data-urlencode "[^"\r\n]+', command):
+                raise ValueError("unsupported quoting")
+            parts = shlex.split(command + '"', posix=True)
+        except ValueError:
+            raise EvidenceError("The pasted example has unsupported quoting.") from exc
+    if (len(parts) != 6 or parts[:4] != ["curl", "-i", "-G", "$API_URL"]
+            or parts[4] != "--data-urlencode" or "=" not in parts[5]):
+        raise EvidenceError("Expected the single curl GET example with one URL-encoded parameter.")
+    name, value = parts[5].split("=", 1)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or not value or len(value) > 1024:
+        raise EvidenceError("Invalid query parameter in the pasted example.")
+    return name, value
+
+
+def discover(aws):
+    apis = aws("apigateway", "get-rest-apis").get("items", [])
     candidates = [api for api in apis
                   if api.get("name") == PREFIX + "-mock"
                   and api.get("tags", {}).get("Project") == PREFIX
@@ -123,8 +155,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def probe(endpoint, run_id):
-    request = Request(endpoint, headers={"X-CS2-Validation-Run": run_id, "Accept": "application/json"})
+def probe(endpoint, run_id, *, query=None):
+    url = endpoint if query is None else endpoint + "?" + query[0] + "=" + quote(query[1], safe="")
+    request = Request(url, headers={"X-CS2-Validation-Run": run_id, "Accept": "application/json"})
     try:
         reply = build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=12)
     except HTTPError as exc:
@@ -184,7 +217,7 @@ def wait_for(check, seconds):
         time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
 
-def match_probe(aws, acl_arn, response, sent_at):
+def match_probe(aws, acl_arn, response, sent_at, *, timeout=LOG_TIMEOUT):
     ids = response["request_ids"]
     if not ids:
         return None
@@ -199,7 +232,7 @@ def match_probe(aws, acl_arn, response, sent_at):
             raise EvidenceError("The health request matched multiple distinct WAF requests.")
         return next(iter(matching.values()), None)
 
-    return wait_for(find, LOG_TIMEOUT)
+    return wait_for(find, timeout)
 
 
 def sample_ipset(run, aws, acl, address):
@@ -254,12 +287,12 @@ def lease_expiration(schedule, ip, detected_at):
     return None
 
 
-def live_probe(run, aws, endpoint, acl, phase):
+def live_probe(run, aws, endpoint, acl, phase, *, query=None, timeout=LOG_TIMEOUT):
     sent_at = now()
-    evidence = probe(endpoint, run.run_id)
+    evidence = probe(endpoint, run.run_id, query=query)
     old = run.evidence["http-responses.json"]["records"]
     run.save("http-responses.json", old + [dict(evidence, phase=phase)])
-    matched = match_probe(aws, acl["ARN"], evidence, sent_at)
+    matched = match_probe(aws, acl["ARN"], evidence, sent_at, timeout=timeout)
     if matched:
         old = run.evidence["waf-events.json"]["records"]
         run.save("waf-events.json", old + [dict(matched, phase=phase)])
@@ -271,104 +304,306 @@ def same_source(first, second):
                           for key in ("client_ip", "source_type", "source_id"))
 
 
-def observe(run, aws, endpoint, acl, detection_timeout):
-    clock = time.monotonic()
-    evidence, baseline = live_probe(run, aws, endpoint, acl, "baseline")
-    if evidence["status"] != 200 or not evidence["identity_matched"]:
-        run.result(1, "FAIL", f"Baseline returned HTTP {evidence['status']} without the expected healthy response.", clock)
-        return
-    if not baseline or baseline["source_type"] != "APIGW" or not baseline["source_id"] or baseline["action"] != "ALLOW":
-        run.result(1, "NOT VERIFIED", "Healthy response observed, but no matching API Gateway WAF ALLOW record.", clock)
-        return
-    try:
-        ip = str(ipaddress.IPv4Address(baseline["client_ip"]))
-    except ValueError:
-        run.result(1, "NOT VERIFIED", "The baseline did not originate from an IPv4 source.", clock)
-        return
-    if sample_ipset(run, aws, acl, ip)["present"] or read_lease(aws, ip):
-        run.result(1, "NOT VERIFIED", "The source has a pre-existing block or lease.", clock)
-        return
-    run.result(1, "PASS", "Healthy WAF ALLOW response, source IP absent from the IP Set, and no existing lease.", clock)
+def read_audit(aws, waf_id, start, end):
+    records, errors = [], []
+    for component, stages in AUDIT_GROUPS.items():
+        try:
+            data = aws("logs", "filter-log-events", "--log-group-name", f"/aws/lambda/{PREFIX}-{component}",
+                       "--start-time", str(int(start.timestamp() * 1000)),
+                       "--end-time", str(int(end.timestamp() * 1000)), "--filter-pattern", "CS2_AUDIT")
+        except EvidenceError as exc:
+            errors.append(str(exc))
+            continue
+        for event in data.get("events", []):
+            _, marker, payload = event.get("message", "").partition("CS2_AUDIT ")
+            if not marker:
+                continue
+            try:
+                row = json.loads(payload)
+            except ValueError:
+                continue
+            if (isinstance(row, dict) and isinstance(row.get("stage"), str) and row["stage"] in stages
+                    and row.get("waf_log_id") == waf_id and type(event.get("timestamp")) is int
+                    and all(type(row.get(key)) in (str, int, bool, type(None)) for key in AUDIT_FIELDS)):
+                records.append({**{key: row[key] for key in AUDIT_FIELDS & row.keys()},
+                                "component": component, "observed_utc": datetime.fromtimestamp(
+                                    event["timestamp"] / 1000, timezone.utc).isoformat()})
+    return records, errors
 
-    # Only observations made after the baseline and initial IP Set read qualify.
+
+def match_audit(records, waf_id):
+
+    def stage(name):
+        return [row for row in records if row["stage"] == name]
+
+    published = {row["event_id"] for row in stage("event-published")
+                 if isinstance(row.get("event_id"), str) and row["event_id"]}
+    delivered = [row for row in stage("event-handled") if row.get("event_id") in published
+                 and row.get("outcome") in {"blocked", "already-blocked", "expired-event", "capacity", "expired-lease"}]
+    blocked_ids = {row["event_id"] for row in delivered if row["outcome"] == "blocked"}
+    leases = {(row["event_id"], row["lease_id"], row["expires_at"], row["schedule_name"])
+              for row in stage("ip-blocked") if row.get("event_id") in blocked_ids and row.get("lease_id")
+              and type(row.get("expires_at")) is int and row.get("schedule_name")
+              and row.get("lease_event_id") == row["event_id"] and row.get("lease_waf_log_id") == waf_id}
+    forwarded = {(row.get("event_id"), row.get("lease_id"), row.get("expires_at"))
+                 for row in stage("expiry-forwarded")}
+    expired = [row for row in stage("ip-expired") if row.get("removed") is True
+               and (row.get("event_id"), row.get("lease_id"), row.get("expires_at"), row.get("schedule_name")) in leases
+               and (row.get("event_id"), row.get("lease_id"), row.get("expires_at")) in forwarded]
+    return published, delivered, expired
+
+
+def review_audit(run, aws, incident, start, end, *, removed=None):
+    """Verify recorded defensive actions for an existing incident."""
+    clock = time.monotonic()
+    waf_id = incident["log_event_id"]
+    if not waf_id or not incident["sqli_rules"]:
+        return
+
+    deadline = clock + LOG_TIMEOUT
+    while True:
+        records, errors = read_audit(aws, waf_id, start, end)
+        published, delivered, expired = match_audit(records, waf_id)
+        remaining = deadline - time.monotonic()
+        if (removed is None or errors or remaining <= 0
+                or (published and delivered and (expired or not removed))):
+            break
+        time.sleep(min(POLL_INTERVAL, remaining))
+        end = now()
+
+    existing = run.evidence["lambda-events.json"]["records"]
+    run.save("lambda-events.json", existing + records, " ".join(errors) or None)
+    if delivered:
+        targets = run.evidence["eventbridge-evidence.json"]["records"]
+        run.save("eventbridge-evidence.json", targets + delivered, "Matched target execution by both event IDs.")
+    if expired:
+        history = run.evidence["scheduler-evidence.json"]["records"]
+        matched = {(row["event_id"], row["lease_id"], row["expires_at"]) for row in expired}
+        callbacks = [row for row in records if row["stage"] == "expiry-forwarded"
+                     and (row.get("event_id"), row.get("lease_id"), row.get("expires_at")) in matched]
+        run.save("scheduler-evidence.json", history + callbacks + expired,
+                 "Successful removal matched the recorded lease and expiry callback.")
+    for number, matched, yes, no in (
+        (4, published, "Exact WAF log ID matched a successful EventBridge publication.", "No matching publication audit record."),
+        (5, delivered, "The target handled the same WAF and EventBridge IDs.", "No paired target execution audit record."),
+        (9, expired, "The matching expiry callback removed the entry.", "No matching lease callback and removal audit records."),
+    ):
+        if number == 9 and (removed is False or run.results[number - 1]["status"] in {"FAIL", "ERROR"}):
+            continue
+        run.result(number, "PASS" if matched else "NOT VERIFIED", yes if matched else
+                   " ".join([no, *errors]), clock)
+
+
+def verify_recovered_health(run, aws, endpoint, acl, baseline):
+    deadline = time.monotonic() + RECOVERY_WINDOW
+    delay = 2
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        try:
+            recovered, row = live_probe(run, aws, endpoint, acl, "recovery", timeout=min(20, remaining))
+        except (URLError, TimeoutError):
+            recovered, row = {}, None
+        if (time.monotonic() <= deadline and recovered.get("status") == 200 and recovered.get("identity_matched")
+                and same_source(baseline, row) and row["action"] == "ALLOW"):
+            return True
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        delay = min(delay * 2, 15)
+    return False
+
+
+def live_context_checks(run, aws, incident, start, end):
+    """Read available evidence; aggregate counters are not incident proof."""
+    clock = time.monotonic()
+    collect_context(run, aws, {}, None, start, end)
+    logs = run.evidence["lambda-events.json"]["records"]
+    published = any(row.get("component") == "event-processor" for row in logs)
+    targets = run.evidence["eventbridge-evidence.json"]["records"]
+    run.result(4, "NOT VERIFIED", (
+        "Publication log found, but it contains no originating WAF event ID." if published else
+        "No matching publication observation was found; incident attribution unavailable."), clock)
+    run.result(5, "NOT VERIFIED", (
+        "Expected target configured; no incident-correlated delivery evidence." if targets else
+        "Expected target was not established; no incident-correlated delivery evidence."), clock)
+
+
+def observe(run, aws, endpoint, acl, detection_timeout, query=None):
+    """Run the live sequence; explicitly report checks with missing prerequisites."""
+    run.context["mode"] = "pasted single request E2E" if query is not None else "external detection observation"
     start = now()
-    clock = time.monotonic()
-    run.log(f"Watching for a new WAF detection for the verified source (up to {detection_timeout}s).")
+    completed = {INDEPENDENT_CLIENT_CASE}
+    original_result = run.result
 
-    def find_detection():
-        records = [row for row in waf_records(aws, acl["ARN"], None, start, now(), client_ip=ip)
-                   if row.get("request_id") and row.get("log_event_id") and row["sqli_rules"] and same_source(baseline, row)]
-        if len(records) > 1:
-            run.save("waf-events.json", run.evidence["waf-events.json"]["records"] + records)
-            raise EvidenceError("Multiple new detections for this source make incident attribution ambiguous.")
-        return records[0] if records else None
+    def record(number, status, message, clock):
+        original_result(number, status, message, clock)
+        completed.add(number)
 
-    incident = wait_for(find_detection, detection_timeout)
-    if not incident:
-        run.result(2, "NOT VERIFIED", "No qualifying new WAF detection was observed before the deadline.", clock)
-        return
-    run.save("waf-events.json", run.evidence["waf-events.json"]["records"] + [dict(incident, phase="detection")])
-    run.result(3, "PASS", "Matched a fresh API Gateway WAF request and CloudWatch event ID for the baseline source.", clock)
-    if incident["action"] != "ALLOW":
-        run.result(2, "NOT VERIFIED", "A managed SQLi match was visible, but another WAF action terminated the request.", clock)
-        return
-    run.result(2, "PASS", "Managed SQLi match recorded on an allowed request, consistent with Count.", clock)
+    # Keep report API and the existing evidence files; do not silently mark skipped tests PASS/FAIL.
+    run.result = record
+    baseline = incident = None
+    ip = None
+    initial_clean = False
+    removed = False
+    try:
+        clock = time.monotonic()
+        try:
+            evidence, baseline = live_probe(run, aws, endpoint, acl, "baseline")
+            if evidence["status"] != 200 or not evidence["identity_matched"]:
+                record(1, "FAIL", "Baseline health response did not match.", clock)
+            elif not baseline or baseline["source_type"] != "APIGW" or not baseline["source_id"] or baseline["action"] != "ALLOW":
+                record(1, "NOT VERIFIED", "No correlated API Gateway WAF ALLOW record.", clock)
+            else:
+                ip = str(ipaddress.IPv4Address(baseline["client_ip"]))
+                initial_clean = not sample_ipset(run, aws, acl, ip)["present"] and not read_lease(aws, ip)
+                record(1, "PASS" if initial_clean else "NOT VERIFIED", "Baseline clean." if initial_clean else "Pre-existing block or lease.", clock)
+        except (EvidenceError, OSError, ValueError) as exc:
+            record(1, "ERROR", str(exc), clock)
 
-    observe_response(run, aws, endpoint, acl, baseline, incident, ip)
-    collect_context(run, aws, acl, None, start, now())
+        clock = time.monotonic()
+        if query is not None and initial_clean:
+            try:
+                run.log("Sending the supplied example once to the verified CS2 endpoint.")
+                response, incident = live_probe(run, aws, endpoint, acl, "detection", query=query, timeout=detection_timeout)
+                if incident and (not same_source(baseline, incident) or not incident.get("log_event_id")):
+                    incident = None
+                if incident:
+                    record(3, "PASS", "Exact HTTP request ID matched the WAF log.", clock)
+                    detected = bool(incident["sqli_rules"])
+                    count_ok = detected and incident["action"] == "ALLOW"
+                    record(2, "PASS" if count_ok else "FAIL",
+                           "SQLi match on an allowed request, consistent with Count." if count_ok else
+                           "SQLi matched but the request was not allowed." if detected else
+                           "No SQLi match in the correlated WAF log.", clock)
+                    if not detected:
+                        incident = None
+                else:
+                    record(3, "NOT VERIFIED", "No correlated WAF log from the same source.", clock)
+                    record(2, "NOT VERIFIED", "Cannot determine SQLi detection without the matching WAF log.", clock)
+            except (EvidenceError, OSError, ValueError) as exc:
+                record(2, "ERROR", str(exc), clock)
+        elif query is None and initial_clean:
+            # Preserve the original --observe mode without a pasted example.
+            observed_start = now()
+            def find_detection():
+                rows = [r for r in waf_records(aws, acl["ARN"], None, observed_start, now(), client_ip=ip)
+                        if r.get("request_id") and r.get("log_event_id") and r["sqli_rules"] and same_source(baseline, r)]
+                if len(rows) > 1:
+                    raise EvidenceError("Ambiguous multiple detections.")
+                return rows[0] if rows else None
+            try:
+                incident = wait_for(find_detection, detection_timeout)
+                if incident:
+                    run.save("waf-events.json", run.evidence["waf-events.json"]["records"] + [dict(incident, phase="detection")])
+                    record(2, "PASS" if incident["action"] == "ALLOW" else "FAIL",
+                           "Observed SQLi rule match; WAF action=" + str(incident["action"]), clock)
+                    record(3, "PASS", "Observed correlated WAF log.", clock)
+                else:
+                    record(2, "NOT VERIFIED", "No new detection before the deadline.", clock)
+            except (EvidenceError, OSError, ValueError) as exc:
+                record(2, "ERROR", str(exc), clock)
+
+        if incident and initial_clean:
+            try:
+                removed = observe_response(run, aws, endpoint, acl, baseline, incident, ip)
+            except (EvidenceError, OSError, ValueError, KeyError, TypeError) as exc:
+                run.log("Incident response checks interrupted: " + type(exc).__name__)
+        else:
+            run.log("No verified new incident; incident-dependent checks cannot establish causation.")
+            # Still measure current health, without claiming recovery from an unverified block.
+            clock = time.monotonic()
+            try:
+                live_probe(run, aws, endpoint, acl, "final-health")
+                record(10, "NOT VERIFIED", "Final health checked; no verified earlier block/unblock.", clock)
+            except (EvidenceError, OSError, ValueError) as exc:
+                record(10, "ERROR", str(exc), clock)
+        # Always query Lambda and EventBridge evidence, even when detection or blocking failed.
+        end = now()
+        live_context_checks(run, aws, incident, start, end)
+        if incident:
+            review_audit(run, aws, incident, start, end, removed=removed)
+    finally:
+        for number in range(1, len(CASES) + 1):
+            if number not in completed:
+                record(number, "NOT VERIFIED", "Required earlier observation or independent test capability was unavailable.", time.monotonic())
+        run.result = original_result
 
 
 def observe_response(run, aws, endpoint, acl, baseline, incident, ip):
     clock = time.monotonic()
-    run.log("Waiting to observe the source /32 in the IP Set.")
-    if not wait_for(lambda: sample_ipset(run, aws, acl, ip)["exact_32"] or None, BLOCK_TIMEOUT):
-        run.result(6, "NOT VERIFIED", "No /32 transition observed before the block deadline.", clock)
-        return
-    lease_error = None
+    blocked = False
+    try:
+        blocked = bool(wait_for(lambda: sample_ipset(run, aws, acl, ip)["exact_32"] or None, BLOCK_TIMEOUT))
+    except (EvidenceError, OSError, ValueError) as exc:
+        run.result(6, "ERROR", str(exc), clock)
+    else:
+        if not blocked:
+            run.result(6, "FAIL", "No /32 block observed before the deadline.", clock)
+    expiry = None
     try:
         lease = read_lease(aws, ip)
-    except EvidenceError as exc:
-        lease, lease_error = None, str(exc)
-        run.save("scheduler-evidence.json", [], lease_error)
-    expiry = lease_expiration(lease, ip, utc(incident["observed_utc"])) if lease else None
-    if expiry:
-        run.save("scheduler-evidence.json", [{"observed_utc": now().isoformat(), "client_ip": ip,
-                 "scheduled_for_utc": expiry.isoformat(), "target": lease["Target"]["Arn"]}],
-                 "Verified lease settings. The lease does not expose the originating WAF event ID.")
-        run.result(8, "PASS", f"New lease has the expected IP, callback, and expiry {expiry.isoformat()}.", clock)
-    else:
-        run.result(8, "NOT VERIFIED", lease_error or "Could not verify the source's expected one-shot lease.", clock)
+        expiry = lease_expiration(lease, ip, utc(incident["observed_utc"])) if lease else None
+        if expiry:
+            run.save("scheduler-evidence.json", [{"observed_utc": now().isoformat(), "client_ip": ip,
+                     "scheduled_for_utc": expiry.isoformat(), "target": lease["Target"]["Arn"]}],
+                     "Verified lease settings; no originating WAF event ID.")
+            run.result(8, "PASS", "New lease matches IP, callback and expiry.", clock)
+        else:
+            run.result(8, "NOT VERIFIED", "Expected lease could not be established.", clock)
+    except (EvidenceError, OSError, ValueError) as exc:
+        run.result(8, "ERROR", str(exc), clock)
 
-    evidence, blocked = live_probe(run, aws, endpoint, acl, "block")
-    if (evidence["status"] == 403 and same_source(baseline, blocked)
-            and blocked["action"] == "BLOCK" and blocked["terminating_rule"] == "TemporaryIPv4Block"):
-        run.result(6, "PASS", "Observed /32 addition and confirmed the dynamic WAF rule blocked a benign same-source request.", clock)
-    else:
-        run.result(6, "NOT VERIFIED", "Could not tie an HTTP block to the dynamic rule and baseline source.", clock)
+    if blocked:
+        try:
+            deadline = time.monotonic() + BLOCK_TIMEOUT
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    run.result(6, "NOT VERIFIED", "No same-source HTTP 403 matched the dynamic WAF rule before the deadline.", clock)
+                    break
+                try:
+                    evidence, row = live_probe(run, aws, endpoint, acl, "block", timeout=min(20, remaining))
+                except (URLError, TimeoutError):
+                    evidence, row = {}, None
+                if (evidence.get("status") == 403 and same_source(baseline, row)
+                        and row["action"] == "BLOCK" and row["terminating_rule"] == "TemporaryIPv4Block"):
+                    run.result(6, "PASS", "Observed /32 addition and matched same-source HTTP 403 to TemporaryIPv4Block.", clock)
+                    break
+                time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
+        except (EvidenceError, OSError, ValueError) as exc:
+            run.result(6, "ERROR", str(exc), clock)
 
-    release_clock = time.monotonic()
-    budget = max(0, (expiry - now()).total_seconds()) + UNBLOCK_GRACE if expiry else 300 + UNBLOCK_GRACE
-    run.log(f"Waiting for automatic IP Set removal (up to {int(budget)}s).")
-    removed = wait_for(lambda: (not sample_ipset(run, aws, acl, ip)["present"]) or None, budget)
-    if not removed:
-        run.result(9, "FAIL", "The IP remained present through the recovery deadline.", release_clock)
-        return
-    run.result(9, "NOT VERIFIED", "Observed removal. The deployed logs cannot attribute it to this lease callback.", release_clock)
-    recovered, record = live_probe(run, aws, endpoint, acl, "recovery")
-    if recovered["status"] == 200 and recovered["identity_matched"] and same_source(baseline, record) and record["action"] == "ALLOW":
-        run.result(10, "PASS", "Verified a healthy response from the baseline source after IP Set removal.", release_clock)
+    clock = time.monotonic()
+    removed = False
+    if blocked:
+        try:
+            budget = max(0, (expiry - now()).total_seconds()) + UNBLOCK_GRACE if expiry else 300 + UNBLOCK_GRACE
+            removed = bool(wait_for(lambda: (not sample_ipset(run, aws, acl, ip)["present"]) or None, budget))
+            run.result(9, "NOT VERIFIED" if removed else "FAIL", "Removal observed, but callback attribution is unavailable." if removed else "IP remained blocked through the deadline.", clock)
+        except (EvidenceError, OSError, ValueError) as exc:
+            run.result(9, "ERROR", str(exc), clock)
     else:
-        run.result(10, "NOT VERIFIED", "Could not verify a healthy same-source response after removal.", release_clock)
+        run.result(9, "NOT VERIFIED", "No verified prior block to establish an unblock transition.", clock)
+    try:
+        passed = removed and verify_recovered_health(run, aws, endpoint, acl, baseline)
+        run.result(10, ("PASS" if passed else "FAIL") if removed else "NOT VERIFIED",
+                   ("Same-source HTTP 200 and WAF ALLOW after removal." if passed else
+                    "Verified recovery did not arrive within the polling window." if removed else
+                    "No verified unblock transition."), clock)
+    except (EvidenceError, OSError, ValueError) as exc:
+        run.result(10, "ERROR", str(exc), clock)
+    return removed
 
 
 def collect(run, args, aws):
     run.log("Discovering the CS2 Sandbox target.")
-    endpoint, acl = discover(aws, args.state)
+    endpoint, acl = discover(aws)
     run.context.update(endpoint=endpoint, web_acl=acl["ARN"])
     run.log(f"Verified target: {endpoint}")
-    if getattr(args, "observe", False):
-        observe(run, aws, endpoint, acl, args.detection_timeout)
+    if not args.request_id and not args.health_only and (OFFICIAL_TEST_EXAMPLE.strip() or args.observe):
+        query = parse_official_example(OFFICIAL_TEST_EXAMPLE) if OFFICIAL_TEST_EXAMPLE.strip() else None
+        observe(run, aws, endpoint, acl, args.detection_timeout, query=query)
         return
+    if not args.request_id and not args.health_only:
+        raise EvidenceError("Paste the complete example into OFFICIAL_TEST_EXAMPLE before running full validation.")
     clock = time.monotonic()
     try:
         evidence = probe(endpoint, run.run_id)
@@ -397,6 +632,8 @@ def collect(run, args, aws):
             run.result(3, "NOT VERIFIED", str(exc), clock)
 
     collect_context(run, aws, acl, observed, args.start, args.end)
+    if observed:
+        review_audit(run, aws, observed, args.start, args.end)
 
 
 def collect_context(run, aws, acl, record, start, end):
@@ -471,14 +708,10 @@ def collect_context(run, aws, acl, record, start, end):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--observe", action="store_true", help="Watch live WAF evidence after a benign baseline.")
+    parser.add_argument("--observe", action="store_true", help="Observe external detection when the example is blank.")
+    parser.add_argument("--health-only", action="store_true", help="Run only the original benign health check.")
     parser.add_argument("--detection-timeout", type=int, default=120, choices=range(5, 601), metavar="5..600",
-                        help="Maximum seconds to wait for an independent WAF detection (default: 120).")
-    configured_root = os.getenv("CS2_DEPLOY_ROOT")
-    default_state = (Path(configured_root) / "innovatech-cs2.tfstate" if configured_root else
-                     ROOT / "terraform/environments/sandbox/innovatech-cs2.tfstate")
-    parser.add_argument("--state", type=Path, default=default_state if default_state.is_file() else None,
-                        help="Existing Terraform State used to discover and cross-check the live API.")
+                        help="Maximum seconds to wait for the test request WAF log (default: 120).")
     parser.add_argument("--request-id", help="An existing API Gateway request ID to review.")
     parser.add_argument("--start", help="Start of the incident review window.")
     parser.add_argument("--end", help="End of the incident review window.")
@@ -489,6 +722,8 @@ def main(argv=None):
             args.start = utc(args.start)
         if args.end:
             args.end = utc(args.end)
+        if args.health_only and (args.observe or args.request_id or args.start or args.end):
+            raise EvidenceError("Health-only mode cannot be combined with observation or historical review.")
         if args.observe and any((args.request_id, args.start, args.end)):
             raise EvidenceError("Live observation and historical review are separate modes.")
         if any((args.request_id, args.start, args.end)) and (
@@ -498,12 +733,7 @@ def main(argv=None):
             raise EvidenceError("Review requires a request ID and a positive time window of at most 15 minutes.")
         aws = authenticate()
         run.log(f"STS verified CS2 Sandbox account {ACCOUNT}. AWS requests use region {REGION}.")
-        result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
-                                text=True, timeout=5, check=False,
-                                env={key: value for key, value in os.environ.items() if not key.upper().startswith("AWS_")})
-        run.context["git_commit"] = result.stdout.strip() if result.returncode == 0 else None
-        run.log(f"Innovatech Solutions / CS2 Security Validation | {ACCOUNT} | {REGION} | "
-                f"Run {run.run_id} | Commit {run.context['git_commit'] or 'unavailable'}")
+        run.log(f"Innovatech Solutions / CS2 Security Validation | {ACCOUNT} | {REGION} | Run {run.run_id}")
         collect(run, args, aws)
     except KeyboardInterrupt:
         run.error = "Run interrupted; saved collected evidence."

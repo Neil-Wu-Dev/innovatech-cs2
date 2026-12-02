@@ -31,6 +31,38 @@
         path: "{{ release_root }}/{{ cs2_stack }}"
         state: directory
         mode: "0755"
+    - name: Inspect existing protected settings before reconciliation
+      ansible.builtin.stat:
+        path: "{{ compose_dir }}/.env"
+        checksum_algorithm: sha256
+        follow: false
+      register: cs2_existing_env
+      when: cs2_stack_env_dir is defined
+    - name: Refuse unsafe existing cloud settings
+      ansible.builtin.assert:
+        that:
+          - cs2_existing_env.stat.isreg | default(false)
+          - not (cs2_existing_env.stat.islnk | default(false))
+          - cs2_existing_env.stat.mode == '0600'
+          - cs2_existing_env.stat.uid == 0
+        fail_msg: "Existing cloud settings require explicit ownership reconciliation. No overwrite performed."
+      when: cs2_stack_env_dir is defined and cs2_existing_env.stat.exists
+    - name: Identify previously managed settings without printing secrets
+      ansible.builtin.slurp:
+        src: "{{ compose_dir }}/.env"
+      register: cs2_previous_env
+      no_log: true
+      when: cs2_stack_env_dir is defined and cs2_existing_env.stat.exists
+    - name: Protect existing unmanaged cloud settings
+      ansible.builtin.assert:
+        that:
+          - >-
+            (cs2_previous_env.content | b64decode).startswith('# Managed by CS2 protected deployment settings\n')
+            or cs2_existing_env.stat.checksum ==
+            (lookup('ansible.builtin.file', cs2_stack_env_dir ~ '/' ~ cs2_stack ~ '.env', rstrip=False) | hash('sha256'))
+        fail_msg: "Existing cloud settings differ and are not marked as CS2-managed. No overwrite performed."
+      no_log: true
+      when: cs2_stack_env_dir is defined and cs2_existing_env.stat.exists
     - name: Sync stack files while retaining instance-local secrets
       ansible.posix.synchronize:
         src: "{{ playbook_dir }}/../../{{ cs2_stack }}/"
@@ -62,7 +94,7 @@
         project_src: "{{ compose_dir }}"
         files: [compose.yml]
         pull: missing
-        build: always
+        build: "{{ 'always' if cs2_stack_sync.changed else 'policy' }}"
         recreate: "{{ 'always' if cs2_stack_sync.changed else 'auto' }}"
         wait: true
         wait_timeout: 240
