@@ -85,6 +85,87 @@ def virtualbox(tool, settings):
                "path": path.replace("\\\\", "\\") if path and os.name == "nt" else path}
 
 
+def register_bound_virtualbox(settings, config, provider):
+    """Restore only the manifest's existing guests in the dedicated registry."""
+    home = settings.get("virtualbox", {}).get("user_home")
+    bindings = settings.get("vms", {})
+    if not home or not all(bindings.get(role, {}).get("provider") == "virtualbox" for role in ROLES):
+        return []
+    root = config.resolve().parent
+    registry = Path(home)
+    if registry.resolve() != root / "virtualbox" or registry.is_symlink():
+        raise EvidenceError("Expected the dedicated CS2 VirtualBox registry beside the settings file.")
+    if provider.get("error") or not provider.get("tool"):
+        raise EvidenceError(provider.get("error") or "VirtualBox is unavailable for the bound CS2 guests.")
+    manifest_path = root / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        declared = manifest["vms"]
+        if manifest["project"] != "innovatech-cs2-script2" or set(declared) != set(ROLES):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise EvidenceError(f"Cannot verify the CS2 VM manifest at {manifest_path}.") from exc
+
+    registry_file = registry / "VirtualBox.xml"
+
+    def registrations():
+        if registry_file.is_symlink():
+            raise EvidenceError(f"The dedicated VirtualBox registry file is redirected: {registry_file}.")
+        if not registry_file.exists():
+            return {}
+        try:
+            entries = ET.parse(registry_file).findall("./{*}Global/{*}MachineRegistry/{*}MachineEntry")
+            return {entry.attrib["uuid"].strip("{}").lower(): (registry / entry.attrib["src"]).resolve()
+                    for entry in entries}
+        except (OSError, KeyError, ET.ParseError) as exc:
+            raise EvidenceError(f"Cannot read the dedicated VirtualBox registry: {registry_file}.") from exc
+
+    registered = registrations()
+    observed = {guest["id"].lower(): guest for guest in provider["vms"]}
+    if set(registered) != set(observed):
+        raise EvidenceError("VBoxManage inventory differs from the dedicated CS2 registry. Close other VirtualBox sessions and retry.")
+    pending = []
+    used_ids = set()
+    for role in ROLES:
+        name = f"cs2-{role}"
+        vm_id = str(bindings[role].get("id", "")).lower()
+        directory = root / "machines" / name
+        path, disk = directory / f"{name}.vbox", directory / f"{name}.vdi"
+        entry = declared[role]
+        if (not UUID.fullmatch(vm_id) or vm_id in used_ids or str(entry.get("uuid", "")).lower() != vm_id
+                or entry.get("name") != name or Path(entry.get("disk", "")) != disk):
+            raise EvidenceError(f"The manifest and settings disagree on the {role} VM binding.")
+        used_ids.add(vm_id)
+        if any(not item.is_file() or item.resolve() != item for item in (path, disk)):
+            raise EvidenceError(f"Missing or redirected CS2 VM files for {role}: {path}, {disk}.")
+        try:
+            machine = ET.parse(path).find("./{*}Machine")
+        except (OSError, ET.ParseError) as exc:
+            raise EvidenceError(f"Cannot read the VirtualBox definition for {role}: {path}.") from exc
+        if (machine is None or machine.get("uuid", "").strip("{}").lower() != vm_id
+                or machine.get("name") != name):
+            raise EvidenceError(f"The VirtualBox definition does not match the manifest for {role}: {path}.")
+        if vm_id in observed:
+            guest = observed[vm_id]
+            if guest["name"] != name or not guest.get("path") or Path(guest["path"]).resolve() != path or registered[vm_id] != path:
+                raise EvidenceError(f"The registered {role} VM points to a different definition.")
+        elif any(guest["name"].casefold() == name.casefold() for guest in observed.values()):
+            raise EvidenceError(f"A different VM already uses the name {name}.")
+        else:
+            pending.append((role, vm_id, path))
+
+    restored = []
+    for role, vm_id, path in pending:
+        try:
+            command(provider["tool"], "registervm", str(path), environment=vbox_environment(settings))
+        except EvidenceError as exc:
+            raise EvidenceError(f"Could not register {role} in {registry}: {exc}") from exc
+        if registrations().get(vm_id) != path:
+            raise EvidenceError(f"VirtualBox did not record {role} in the dedicated registry: {registry_file}.")
+        restored.append(role)
+    return restored
+
+
 def vmware(tool, settings):
     running = command(tool, "-T", "ws", "list").splitlines()[1:]
     live = {os.path.normcase(os.path.normpath(item)): item for item in running if item.lower().endswith(".vmx")}

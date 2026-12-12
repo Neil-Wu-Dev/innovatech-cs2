@@ -28,8 +28,6 @@ LOG_TIMEOUT = 60
 BLOCK_TIMEOUT = 90
 UNBLOCK_GRACE = 240
 RECOVERY_WINDOW = 180
-INDEPENDENT_CLIENT_CASE = 7
-INDEPENDENT_CLIENT_SKIP = "AWS Sandbox IAM restrictions prevent provisioning or attaching the independent client's SSM instance profile."
 AUDIT_GROUPS = {
     "event-processor": {"event-published"},
     "block-ip": {"event-handled", "ip-blocked", "ip-expired"},
@@ -42,26 +40,26 @@ FILES = (
     "eventbridge-evidence.json", "ipset-transitions.json", "scheduler-evidence.json",
 )
 CASES = (
-    ("Baseline", "The CS2 health endpoint responds with its expected identity."),
-    ("SQL injection detection", "The selected WAF request has a matching SQLi detection."),
-    ("CloudWatch logging", "The selected request has a matching WAF log record."),
-    ("Event Processor", "A Lambda publication is correlated to the WAF event ID."),
-    ("EventBridge routing", "Actual target delivery is correlated to the WAF event ID."),
-    ("Automated IP block", "A blocked request is attributable to the dynamic IP rule and the selected incident."),
-    ("Independent client", "A separate public source remains unaffected during the block."),
-    ("Scheduler", "An enabled one-shot schedule matches the selected IPv4 and CS2 expiry callback."),
-    ("Automated IP unblock", "A correlated callback removes the same address from the IP set."),
-    ("Service recovery", "A request from the original client succeeds after a verified unblock."),
+    (1, "Baseline", "The CS2 health endpoint responds with its expected identity."),
+    (2, "SQL injection detection", "The selected WAF request has a matching SQLi detection."),
+    (3, "CloudWatch logging", "The selected request has a matching WAF log record."),
+    (4, "Event Processor", "A Lambda publication is correlated to the WAF event ID."),
+    (5, "EventBridge routing", "Actual target delivery is correlated to the WAF event ID."),
+    (6, "Automated IP block", "A blocked request is attributable to the dynamic IP rule and the selected incident."),
+    (7, "Scheduler", "An enabled one-shot schedule matches the selected IPv4 and CS2 expiry callback."),
+    (8, "Automated IP unblock", "A correlated callback removes the same address from the IP set."),
+    (9, "Service recovery", "A request from the original client succeeds after a verified unblock."),
 )
+CASE_POSITIONS = {number: position for position, (number, _, _) in enumerate(CASES, 1)}
 LIMITATIONS = {
     2: "Select an existing, recorded request to review.",
     3: "Select an existing request ID and time window.",
     4: "Lambda publication logs do not include the WAF event ID.",
     5: "Target configuration does not prove a specific event was delivered.",
     6: "A single IP Set snapshot does not establish an incident-specific block transition.",
-    8: "No incident-correlated scheduler invocation or lease was established.",
-    9: "A single IP Set snapshot does not establish automatic unblocking.",
-    10: "A health response alone does not establish recovery from an earlier block.",
+    7: "No incident-correlated scheduler invocation or lease was established.",
+    8: "A single IP Set snapshot does not establish automatic unblocking.",
+    9: "A health response alone does not establish recovery from an earlier block.",
 }
 
 
@@ -82,11 +80,14 @@ def utc(value):
 class Run(EvidenceRun):
     def __init__(self, root=ROOT):
         super().__init__(root, "waf-e2e", "01 / WAF Security Validation",
-                         [(f"TC-{index:02}", name, expected) for index, (name, expected) in enumerate(CASES, 1)],
-                         FILES, LIMITATIONS, scope="AWS WAF / API Gateway to CloudWatch, Lambda, EventBridge and Scheduler.",
+                         [(f"TC-{number:02}", name, expected) for number, name, expected in CASES],
+                         FILES, {CASE_POSITIONS[number]: reason for number, reason in LIMITATIONS.items()},
+                         scope="AWS WAF / API Gateway to CloudWatch, Lambda, EventBridge and Scheduler.",
                          method="User-supplied test request, benign health probes and AWS evidence.")
         self.context["mode"] = "CS2 validation"
-        self.result(INDEPENDENT_CLIENT_CASE, "SKIPPED", INDEPENDENT_CLIENT_SKIP, time.monotonic())
+
+    def result(self, number, status, actual, started):
+        super().result(CASE_POSITIONS[number], status, actual, started)
 
 
 def authenticate():
@@ -404,9 +405,9 @@ def review_audit(run, aws, incident, start, end, *, removed=None):
     for number, matched, yes, no in (
         (4, published, "Exact WAF log ID matched a successful EventBridge publication.", "No matching publication audit record."),
         (5, delivered, "The target handled the same WAF and EventBridge IDs.", "No paired target execution audit record."),
-        (9, expired, "The matching expiry callback removed the entry.", "No matching lease callback and removal audit records."),
+        (8, expired, "The matching expiry callback removed the entry.", "No matching lease callback and removal audit records."),
     ):
-        if number == 9 and (removed is False or run.results[number - 1]["status"] in {"FAIL", "ERROR"}):
+        if number == 8 and (removed is False or run.results[CASE_POSITIONS[number] - 1]["status"] in {"FAIL", "ERROR"}):
             continue
         run.result(number, "PASS" if matched else "NOT VERIFIED", yes if matched else
                    " ".join([no, *errors]), clock)
@@ -448,14 +449,13 @@ def observe(run, aws, endpoint, acl, detection_timeout, query=None):
     """Run the live sequence; explicitly report checks with missing prerequisites."""
     run.context["mode"] = "pasted single request E2E" if query is not None else "external detection observation"
     start = now()
-    completed = {INDEPENDENT_CLIENT_CASE}
+    completed = set()
     original_result = run.result
 
     def record(number, status, message, clock):
         original_result(number, status, message, clock)
         completed.add(number)
 
-    # Keep report API and the existing evidence files; do not silently mark skipped tests PASS/FAIL.
     run.result = record
     baseline = incident = None
     ip = None
@@ -531,18 +531,18 @@ def observe(run, aws, endpoint, acl, detection_timeout, query=None):
             clock = time.monotonic()
             try:
                 live_probe(run, aws, endpoint, acl, "final-health")
-                record(10, "NOT VERIFIED", "Final health checked; no verified earlier block/unblock.", clock)
+                record(9, "NOT VERIFIED", "Final health checked; no verified earlier block/unblock.", clock)
             except (EvidenceError, OSError, ValueError) as exc:
-                record(10, "ERROR", str(exc), clock)
+                record(9, "ERROR", str(exc), clock)
         # Always query Lambda and EventBridge evidence, even when detection or blocking failed.
         end = now()
         live_context_checks(run, aws, incident, start, end)
         if incident:
             review_audit(run, aws, incident, start, end, removed=removed)
     finally:
-        for number in range(1, len(CASES) + 1):
+        for number in CASE_POSITIONS:
             if number not in completed:
-                record(number, "NOT VERIFIED", "Required earlier observation or independent test capability was unavailable.", time.monotonic())
+                record(number, "NOT VERIFIED", "Required earlier observation was unavailable.", time.monotonic())
         run.result = original_result
 
 
@@ -564,11 +564,11 @@ def observe_response(run, aws, endpoint, acl, baseline, incident, ip):
             run.save("scheduler-evidence.json", [{"observed_utc": now().isoformat(), "client_ip": ip,
                      "scheduled_for_utc": expiry.isoformat(), "target": lease["Target"]["Arn"]}],
                      "Verified lease settings; no originating WAF event ID.")
-            run.result(8, "PASS", "New lease matches IP, callback and expiry.", clock)
+            run.result(7, "PASS", "New lease matches IP, callback and expiry.", clock)
         else:
-            run.result(8, "NOT VERIFIED", "Expected lease could not be established.", clock)
+            run.result(7, "NOT VERIFIED", "Expected lease could not be established.", clock)
     except (EvidenceError, OSError, ValueError) as exc:
-        run.result(8, "ERROR", str(exc), clock)
+        run.result(7, "ERROR", str(exc), clock)
 
     if blocked:
         try:
@@ -596,19 +596,19 @@ def observe_response(run, aws, endpoint, acl, baseline, incident, ip):
         try:
             budget = max(0, (expiry - now()).total_seconds()) + UNBLOCK_GRACE if expiry else 300 + UNBLOCK_GRACE
             removed = bool(wait_for(lambda: (not sample_ipset(run, aws, acl, ip)["present"]) or None, budget))
-            run.result(9, "NOT VERIFIED" if removed else "FAIL", "Removal observed, but callback attribution is unavailable." if removed else "IP remained blocked through the deadline.", clock)
+            run.result(8, "NOT VERIFIED" if removed else "FAIL", "Removal observed, but callback attribution is unavailable." if removed else "IP remained blocked through the deadline.", clock)
         except (EvidenceError, OSError, ValueError) as exc:
-            run.result(9, "ERROR", str(exc), clock)
+            run.result(8, "ERROR", str(exc), clock)
     else:
-        run.result(9, "NOT VERIFIED", "No verified prior block to establish an unblock transition.", clock)
+        run.result(8, "NOT VERIFIED", "No verified prior block to establish an unblock transition.", clock)
     try:
         passed = removed and verify_recovered_health(run, aws, endpoint, acl, baseline)
-        run.result(10, ("PASS" if passed else "FAIL") if removed else "NOT VERIFIED",
+        run.result(9, ("PASS" if passed else "FAIL") if removed else "NOT VERIFIED",
                    ("Same-source HTTP 200 and WAF ALLOW after removal." if passed else
                     "Verified recovery did not arrive within the polling window." if removed else
                     "No verified unblock transition."), clock)
     except (EvidenceError, OSError, ValueError) as exc:
-        run.result(10, "ERROR", str(exc), clock)
+        run.result(9, "ERROR", str(exc), clock)
     return removed
 
 
@@ -718,7 +718,7 @@ def collect_context(run, aws, acl, record, start, end):
         run.save("scheduler-evidence.json", [{"observed_utc": now().isoformat(), "client_ip": ip,
                  "scheduled_for_utc": expires.isoformat() if expires else None, "matches_expected": matches}],
                  "A configured lease does not prove Scheduler invoked Lambda.")
-        run.result(8, "NOT VERIFIED",
+        run.result(7, "NOT VERIFIED",
                    "A lease matched the IP, time window and callback. It carries no originating event ID." if matches
                    else "The selected event could not be tied to the expected one-shot lease.", clock)
     except EvidenceError as exc:

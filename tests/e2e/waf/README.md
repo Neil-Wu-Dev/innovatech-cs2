@@ -38,8 +38,8 @@ Use the existing authorized Sandbox identity. There are no IAM, infrastructure, 
 The final terminal summary prints absolute paths for the run, HTML report, and Markdown summary. Each run has a UTC timestamp and unique ID under `test-artifacts/waf-e2e/`. Use the separate JSON files for detailed evidence and `execution.log` for component and result messages. Evidence uses selected fields such as timestamps, rule identifiers, request IDs, and incident client IPs. Raw HTTP bodies, headers, query strings, credential errors, and complete log messages are excluded. Review IP addresses and other identifiers before sharing the reports.
 
 - A matching WAF log can prove detection and logging for the selected request. The managed SQLi rule uses Count, while `TemporaryIPv4Block` can terminate a request.
-- TC-04 and TC-05 correlate the Lambda audit records by WAF log ID and EventBridge event ID. TC-06 polls until a same-source HTTP 403 matches `TemporaryIPv4Block` after the `/32` appears. TC-09 pairs the observed IP Set removal with the matching scheduler callback and Lambda removal audit records.
-- TC-07 (Independent Client) is SKIPPED because of AWS Sandbox IAM restrictions. Live recovery requires both a healthy response and an exact WAF log match from the baseline source. The overall result is PASS when the other nine tests pass.
+- TC-04 and TC-05 correlate the Lambda audit records by WAF log ID and EventBridge event ID. TC-06 polls until a same-source HTTP 403 matches `TemporaryIPv4Block` after the `/32` appears. TC-07 verifies the scheduled expiry callback. TC-08 pairs the observed IP Set removal with the matching scheduler callback and Lambda removal audit records.
+- TC-09 requires both a healthy response and an exact WAF log match from the baseline source. The overall result is PASS when all nine tests pass.
 - On timeout or interruption, the report shows the last observed IP Set membership and its timestamp when a sample exists. If the last observation is blocked, review the lease and wait for expiration. Treat an old sample as historical evidence.
 
 Local regression tests use mock responses. They do not produce AWS acceptance evidence:

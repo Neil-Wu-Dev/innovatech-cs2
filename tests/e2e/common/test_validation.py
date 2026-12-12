@@ -41,6 +41,46 @@ class VirtualMachines(unittest.TestCase):
             self.assertEqual(list(vm.virtualbox("VBoxManage", {})), [self.guest])
         command.assert_called_with("VBoxManage", "showvminfo", self.vm_id, "--machinereadable", environment={})
 
+    def test_restores_only_manifest_guests_and_reuses_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            registry = root / "virtualbox"
+            registry.mkdir()
+            config = root / "settings.json"
+            settings = {"vms": {}, "virtualbox": {"user_home": str(registry)}}
+            manifest = {"project": "innovatech-cs2-script2", "vms": {}}
+            provider = {"tool": "VBoxManage", "vms": []}
+            for index, role in enumerate(vm.ROLES, 1):
+                name = f"cs2-{role}"
+                vm_id = f"12345678-2222-3333-4444-{index:012d}"
+                parent = root / "machines" / name
+                parent.mkdir(parents=True)
+                path, disk = parent / f"{name}.vbox", parent / f"{name}.vdi"
+                path.write_text(f'<VirtualBox><Machine name="{name}" uuid="{{{vm_id}}}"/></VirtualBox>')
+                disk.touch()
+                settings["vms"][role] = {"id": vm_id, "provider": "virtualbox"}
+                manifest["vms"][role] = {"name": name, "uuid": vm_id, "disk": str(disk)}
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            xml = vm.ET.Element("VirtualBox")
+            entries = vm.ET.SubElement(vm.ET.SubElement(xml, "Global"), "MachineRegistry")
+
+            def register(tool, operation, path, *, environment):
+                self.assertEqual((tool, operation, environment),
+                                 ("VBoxManage", "registervm", {"VBOX_USER_HOME": str(registry)}))
+                machine = vm.ET.parse(path).find("Machine")
+                vm.ET.SubElement(entries, "MachineEntry", uuid=machine.attrib["uuid"], src=path)
+                vm.ET.ElementTree(xml).write(registry / "VirtualBox.xml")
+                provider["vms"].append({"id": machine.attrib["uuid"].strip("{}"),
+                                        "name": machine.attrib["name"], "path": path})
+
+            with patch.object(vm, "command", side_effect=register) as command:
+                self.assertEqual(vm.register_bound_virtualbox(settings, config, provider), list(vm.ROLES))
+                self.assertEqual(vm.register_bound_virtualbox(settings, config, provider), [])
+                (registry / "VirtualBox.xml").unlink()
+                with self.assertRaisesRegex(validation.EvidenceError, "differs from the dedicated CS2 registry"):
+                    vm.register_bound_virtualbox(settings, config, provider)
+                self.assertEqual(command.call_count, 3)
+
     def test_candidate_detection_and_duplicate_binding(self):
         candidate = vm.selected({}, self.providers, "management")
         self.assertEqual(candidate["state"], "unbound")

@@ -298,17 +298,17 @@ class EvidenceTests(unittest.TestCase):
             ):
                 run.observe(collector, fake_aws, "https://example.test", acl, 5)
             summary = {row["id"]: row["status"] for row in collector.results}
-            for key in ("TC-01", "TC-02", "TC-03", "TC-06", "TC-08", "TC-10"):
+            for key in ("TC-01", "TC-02", "TC-03", "TC-06", "TC-07", "TC-09"):
                 self.assertEqual(summary[key], "PASS")
-            for key in ("TC-04", "TC-05", "TC-09"):
+            for key in ("TC-04", "TC-05", "TC-08"):
                 self.assertEqual(summary[key], "NOT VERIFIED")
-            self.assertEqual(summary["TC-07"], "SKIPPED")
             self.assertEqual([row["present"] for row in collector.evidence["ipset-transitions.json"]["records"]],
                              [False, True, False])
             self.assertFalse(run.same_source(origin, dict(recovery, client_ip="192.0.2.2")))
             self.assertEqual(collector.finish(), 1)
 
-    def test_only_tc07_is_skipped_and_other_verdicts_still_control_overall(self):
+    def test_nine_cases_and_their_verdicts_control_overall(self):
+        numbers = (1, 2, 3, 4, 5, 6, 7, 8, 9)
         examples = (
             ("PASS", "PASS", 9, 0, 0, 0),
             ("FAIL", "FAIL", 8, 1, 0, 1),
@@ -319,29 +319,28 @@ class EvidenceTests(unittest.TestCase):
                 terminal = io.StringIO()
                 with contextlib.redirect_stdout(terminal):
                     collector = run.Run(Path(directory))
-                    for number in range(1, 11):
-                        if number != 7:
-                            collector.result(number, last_status if number == 10 else "PASS",
-                                             "Offline fixture verdict.", run.time.monotonic())
+                    for number in numbers:
+                        collector.result(number, last_status if number == 9 else "PASS",
+                                         "Offline fixture verdict.", run.time.monotonic())
                     self.assertEqual(collector.finish(), code)
                 result = json.loads((collector.path / "results.json").read_text(encoding="utf-8"))
                 report = (collector.path / "report.html").read_text(encoding="utf-8")
                 summary = (collector.path / "summary.md").read_text(encoding="utf-8")
                 self.assertEqual((result["overall"], result["passed"], result["skipped"], result["failed"],
-                                  result["not_verified"]), (overall, passed, 1, failed, unverified))
-                self.assertEqual([row["id"] for row in result["tests"] if row["status"] == "SKIPPED"], ["TC-07"])
-                self.assertIn("AWS Sandbox IAM restrictions", result["tests"][6]["actual"])
-                self.assertIn('<tr class="skipped"><td>TC-07</td>', report)
-                self.assertIn("TC-07 SKIPPED", summary)
-                self.assertIn("TC-07 SKIPPED", terminal.getvalue())
+                                  result["not_verified"]), (overall, passed, 0, failed, unverified))
+                ids = [f"TC-{number:02}" for number in numbers]
+                self.assertEqual([row["id"] for row in result["tests"]], ids)
+                self.assertNotIn("TC-10", report)
+                self.assertNotIn("TC-10", summary)
+                self.assertNotIn("TC-10", terminal.getvalue())
 
-    def test_tc07_remains_skipped_when_no_incident_is_observed(self):
+    def test_recovery_is_unverified_when_no_incident_is_observed(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
             collector = run.Run(Path(directory))
             with patch.object(run, "live_probe", return_value=({"status": 503, "identity_matched": False}, None)):
                 run.observe(collector, lambda *args: {}, "https://example.test", {"ARN": ACL}, 5)
-            self.assertEqual(collector.results[6]["status"], "SKIPPED")
-            self.assertEqual(collector.results[9]["status"], "NOT VERIFIED")
+            self.assertEqual(collector.results[-1]["id"], "TC-09")
+            self.assertEqual(collector.results[-1]["status"], "NOT VERIFIED")
             self.assertEqual(collector.finish(), 1)
 
     def test_audit_history_requires_exact_event_lease_and_removal(self):
@@ -371,10 +370,11 @@ class EvidenceTests(unittest.TestCase):
             ):
                 run.review_audit(collector, fake_aws, incident, instant, instant, removed=True)
             self.assertEqual(audit.call_count, 2)
-            self.assertEqual([collector.results[i - 1]["status"] for i in (4, 5, 9)], ["PASS"] * 3)
+            self.assertEqual([row["status"] for row in collector.results if row["id"] in {"TC-04", "TC-05", "TC-08"}],
+                             ["PASS"] * 3)
             records["unblock-ip"][0]["lease_id"] = "different"
             run.review_audit(collector, fake_aws, incident, instant, instant)
-            self.assertEqual(collector.results[8]["status"], "NOT VERIFIED")
+            self.assertEqual(collector.results[run.CASE_POSITIONS[8] - 1]["status"], "NOT VERIFIED")
             records["block-ip"][0]["event_id"] = "different"
             run.review_audit(collector, fake_aws, incident, instant, instant)
             self.assertEqual(collector.results[4]["status"], "NOT VERIFIED")

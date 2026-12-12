@@ -13,7 +13,8 @@ import sys
 
 from .auth import ACCOUNT, PREFIX, REGION, EvidenceError, authenticate
 from .report import Run
-from .vm import CONFIG, ROOT, ROLES, change, command, inventory, load_settings, selected, wait_power_state, wait_ready
+from .vm import (CONFIG, ROOT, ROLES, change, command, inventory, load_settings,
+                 register_bound_virtualbox, selected, wait_power_state, wait_ready)
 
 HOSTS = {"gateway": "10.72.0.10", "monitoring": "10.72.10.10", "soar": "10.72.20.10"}
 SERVICES = {"monitoring": {3000: "/api/health", 3100: "/ready", 9090: "/-/ready"},
@@ -343,13 +344,19 @@ def execute(module, title, labels, files, collect, argv=None, *, manage_vms=Fals
             settings.setdefault("management", {})["controlled_alert"] = True
         if getattr(args, "observe_dashboard", False):
             settings.setdefault("management", {})["observe_dashboard"] = True
+        if manage_vms and not args.inventory_only:
+            guest_lock = lock_guests(settings, args.config)
         providers = inventory(settings)
+        if guest_lock:
+            restored = register_bound_virtualbox(settings, args.config, providers["virtualbox"])
+            if restored:
+                run.log("Restored VirtualBox registration: " + ", ".join(restored))
+                providers = inventory(settings)
         guests = {role: selected(settings, providers, role) for role in ROLES}
         run.save("vm-status.json", [{"providers": providers, "guests": guests}])
         for role, guest in guests.items():
             run.log(f"VM {role} | {guest['state']}")
-        if manage_vms and not args.inventory_only and any("provider" in guest for guest in guests.values()):
-            guest_lock = lock_guests(settings, args.config)
+        if guest_lock:
             shutdown = tuple(role for role in reversed(ROLES)
                              if "provider" in guests[role])
         aws = None if args.inventory_only else authenticate()
